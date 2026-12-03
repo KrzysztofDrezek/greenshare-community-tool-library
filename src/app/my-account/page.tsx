@@ -186,20 +186,35 @@ export default function MyAccountPage() {
                   </p>
                 </div>
 
-                <div
-                  aria-label="Library and inventory management, planned"
-                  className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-slate-700"
+                <Link
+                  href="/admin/libraries"
+                  className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 font-semibold text-emerald-900 transition hover:bg-emerald-100"
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-semibold">Library &amp; Inventory</span>
-                    <span className="rounded-full bg-white px-2 py-1 text-xs text-slate-500">
-                      Planned
-                    </span>
-                  </div>
-                  <p className="mt-1 text-sm text-slate-600">
-                    Manage collection points, equipment and stock.
-                  </p>
-                </div>
+                  Collection Points →
+                  <span className="mt-1 block text-sm font-normal text-emerald-800">
+                    Add, edit and archive GreenShare collection points.
+                  </span>
+                </Link>
+
+                <Link
+                  href="/admin/reservations"
+                  className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 font-semibold text-emerald-900 transition hover:bg-emerald-100"
+                >
+                  All Reservations →
+                  <span className="mt-1 block text-sm font-normal text-emerald-800">
+                    Review, edit and cancel equipment reservations.
+                  </span>
+                </Link>
+
+                <Link
+                  href="/admin/equipment"
+                  className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 font-semibold text-emerald-900 transition hover:bg-emerald-100"
+                >
+                  Equipment &amp; Inventory →
+                  <span className="mt-1 block text-sm font-normal text-emerald-800">
+                    Add, edit and archive equipment; manage stock and locations.
+                  </span>
+                </Link>
               </div>
             ) : (
               <div className="mt-5 grid gap-3 sm:grid-cols-2">
