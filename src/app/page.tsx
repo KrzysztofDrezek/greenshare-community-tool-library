@@ -13,6 +13,7 @@ import {
 import { db } from "@/lib/firebase";
 import { useAuth } from "@/lib/auth-context";
 import AuthNavigation from "@/components/AuthNavigation";
+import LibraryMap from "@/components/LibraryMap";
 
 import type {
   Equipment,
@@ -947,12 +948,12 @@ export default function HomePage() {
                               Checking session...
                             </span>
                           ) : isAuthenticated ? (
-                            <Link
-                              href={`/borrow?equipmentId=${encodeURIComponent(item.id)}`}
-                              className="rounded-lg bg-emerald-700 px-4 py-3 text-center text-sm font-semibold text-white transition hover:bg-emerald-800"
+                            <span
+                              className="rounded-lg bg-emerald-50 px-4 py-3 text-center text-sm font-semibold text-emerald-800"
+                              title="Reservation functionality is being developed"
                             >
-                              Reserve Equipment
-                            </Link>
+                              Reservations coming soon
+                            </span>
                           ) : (
                             <Link
                               href="/login"
@@ -992,7 +993,7 @@ export default function HomePage() {
         </div>
       </section>
 
-      {/* LOCATIONS */}
+      {/* LOCATIONS — INTERACTIVE LEAFLET MAP */}
 
       <section
         id="locations"
@@ -1004,49 +1005,12 @@ export default function HomePage() {
           </h2>
 
           <p className="mt-4 text-center text-slate-600">
-            Explore our demonstration network.
+            Explore our demonstration network. Select a collection point
+            to find available equipment and its location on the map.
           </p>
 
-          <div className="mt-10 grid gap-6 md:grid-cols-2 lg:grid-cols-3">
-            {libraries.map((library) => (
-              <article
-                key={library.id}
-                className="rounded-2xl bg-white p-6 shadow-sm"
-              >
-                <p className="text-xs font-semibold uppercase text-emerald-700">
-                  {library.city} · {library.id}
-                </p>
-
-                <h3 className="mt-3 text-xl font-bold">
-                  {library.name}
-                </h3>
-
-                <p className="mt-3 text-sm text-slate-600">
-                  {library.address}
-                </p>
-
-                <p className="mt-1 text-sm font-semibold">
-                  {library.postcode}
-                </p>
-
-                {library.location && (
-                  <a
-                    href={
-                      `https://www.openstreetmap.org/?` +
-                      `mlat=${library.location.latitude}` +
-                      `&mlon=${library.location.longitude}` +
-                      `#map=15/${library.location.latitude}` +
-                      `/${library.location.longitude}`
-                    }
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="mt-5 inline-block text-sm font-semibold text-emerald-700 underline"
-                  >
-                    View approximate location
-                  </a>
-                )}
-              </article>
-            ))}
+          <div className="mt-10">
+            <LibraryMap />
           </div>
 
           <p className="mt-8 text-center text-xs text-slate-500">
