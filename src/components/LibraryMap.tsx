@@ -21,6 +21,21 @@ interface MapLibrary {
   longitude: number;
 }
 
+type TravelMode = "walking" | "driving";
+interface RouteResult {
+  mode: TravelMode;
+  distanceMiles: number;
+  durationMinutes: number;
+  path: [number, number][];
+  steps: Array<{
+    instruction: string;
+    road: string;
+    distanceMiles: number;
+    durationMinutes: number;
+  }>;
+}
+interface Coordinates { latitude: number; longitude: number }
+
 interface MapEquipment {
   id: string;
   name: string;
@@ -96,6 +111,22 @@ function buildPopup(library: MapLibrary, equipment: MapEquipment[]): HTMLDivElem
   return wrapper;
 }
 
+
+function addRouteToMap(
+  L: typeof import("leaflet"),
+  map: import("leaflet").Map,
+  route: RouteResult,
+): import("leaflet").LayerGroup {
+  const layer = L.layerGroup().addTo(map);
+  const path = route.path.map(([lat, lng]) => [lat, lng] as [number, number]);
+  L.polyline(path, { color: "#047857", weight: 5, opacity: 0.9 }).addTo(layer);
+  L.circleMarker(path[0], {
+    radius: 8, color: "#1d4ed8", fillColor: "#3b82f6", fillOpacity: 1, weight: 2,
+  }).bindTooltip("Your location").addTo(layer);
+  map.fitBounds(L.latLngBounds(path), { padding: [42, 42], maxZoom: 15 });
+  return layer;
+}
+
 const FULL_MAP_HASH = "#greenshare-full-map";
 
 function subscribeToMapLocation(listener: () => void) {
@@ -130,8 +161,113 @@ export default function LibraryMap() {
   const fullMarkersRef = useRef<Map<string, import("leaflet").Marker>>(new Map());
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [travelMode, setTravelMode] = useState<TravelMode>("driving");
+  const [origin, setOrigin] = useState<Coordinates | null>(null);
+  const [locating, setLocating] = useState(false);
+  const [routing, setRouting] = useState(false);
+  const [routeError, setRouteError] = useState("");
+  const [route, setRoute] = useState<RouteResult | null>(null);
+  const routeRef = useRef<RouteResult | null>(null);
+  const routeLayersRef = useRef<{
+    mini: import("leaflet").LayerGroup | null;
+    full: import("leaflet").LayerGroup | null;
+  }>({ mini: null, full: null });
+  const routeRequestRef = useRef(0);
+
+  function locateUser() {
+    if (!("geolocation" in navigator)) {
+      setRouteError("Your browser does not support location services.");
+      return;
+    }
+    setRouteError("");
+    setLocating(true);
+    navigator.geolocation.getCurrentPosition(
+      ({ coords }) => {
+        clearRoute();
+        setOrigin({ latitude: coords.latitude, longitude: coords.longitude });
+        setLocating(false);
+      },
+      () => {
+        setRouteError("Location could not be obtained. Check browser location permission and try again.");
+        setLocating(false);
+      },
+      { enableHighAccuracy: false, timeout: 15000, maximumAge: 60000 }
+    );
+  }
+
+  async function calculateRoute() {
+    if (!selectedId || !origin) {
+      setRouteError("Select a collection point and allow location access first.");
+      return;
+    }
+    const destination = libraries.find((point) => point.id === selectedId);
+    if (!destination) {
+      setRouteError("Selected collection point is unavailable.");
+      return;
+    }
+    const requestId = ++routeRequestRef.current;
+    setRouting(true);
+    setRouteError("");
+    setRoute(null);
+    routeRef.current = null;
+    try {
+      const response = await fetch("/api/route", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode: travelMode,
+          origin,
+          destination: {
+            latitude: destination.latitude,
+            longitude: destination.longitude,
+          },
+        }),
+      });
+      const data: unknown = await response.json();
+      if (requestId !== routeRequestRef.current) return;
+      if (!response.ok) {
+        const message = data && typeof data === "object" && "error" in data &&
+          typeof data.error === "string" ? data.error : "Route calculation failed.";
+        throw new Error(message);
+      }
+      if (!data || typeof data !== "object") throw new Error("Invalid route response.");
+      const candidate = data as Partial<RouteResult>;
+      if (!Array.isArray(candidate.path) || candidate.path.length < 2 ||
+          !candidate.path.every((point) => Array.isArray(point) && point.length === 2 &&
+            point.every((value) => typeof value === "number" && Number.isFinite(value))) ||
+          typeof candidate.distanceMiles !== "number" ||
+          typeof candidate.durationMinutes !== "number" ||
+          !Array.isArray(candidate.steps) ||
+          (candidate.mode !== "walking" && candidate.mode !== "driving")) {
+        throw new Error("Incomplete route response.");
+      }
+      const result = candidate as RouteResult;
+      routeRef.current = result;
+      setRoute(result);
+      window.location.hash = "greenshare-full-map";
+    } catch (cause) {
+      if (requestId === routeRequestRef.current)
+        setRouteError(cause instanceof Error ? cause.message : "Route calculation failed.");
+    } finally {
+      if (requestId === routeRequestRef.current) setRouting(false);
+    }
+  }
+
+  function clearRoute() {
+    routeRequestRef.current += 1;
+    routeRef.current = null;
+    setRoute(null);
+    setRouteError("");
+    setRouting(false);
+  }
+
 
   const focusLocation = useCallback((id: string) => {
+    routeRequestRef.current += 1;
+    routeRef.current = null;
+    setRoute(null);
+    setRouting(false);
+    setRouteError("");
     setSelectedId(id);
     for (const [map, marker] of [
       [mapRef.current, markersRef.current.get(id)],
@@ -144,6 +280,11 @@ export default function LibraryMap() {
   }, []);
 
   const showAll = useCallback(() => {
+    routeRequestRef.current += 1;
+    routeRef.current = null;
+    setRoute(null);
+    setRouting(false);
+    setRouteError("");
     for (const [map, markerCollection] of [
       [mapRef.current, markersRef.current],
       [fullMapRef.current, fullMarkersRef.current],
@@ -227,6 +368,7 @@ export default function LibraryMap() {
     let localMap: import("leaflet").Map | null = null;
     // Capture the marker collection for the lifetime of this effect.
     const markers = markersRef.current;
+    const routeLayers = routeLayersRef.current;
 
     async function initialise() {
       const L = await import("leaflet");
@@ -258,7 +400,7 @@ export default function LibraryMap() {
           buildPopup(library, equipment.filter((item) => item.currentLocationId === library.id)),
           { maxWidth: 320 }
         );
-        marker.on("click", () => setSelectedId(library.id));
+        marker.on("click", () => focusLocation(library.id));
         markers.set(library.id, marker);
       }
 
@@ -266,6 +408,10 @@ export default function LibraryMap() {
         map.fitBounds(L.latLngBounds(libraries.map((lib) => [lib.latitude, lib.longitude])), {
           padding: [30, 30], maxZoom: 11,
         });
+      }
+
+      if (routeRef.current) {
+        routeLayersRef.current.mini = addRouteToMap(L, map, routeRef.current);
       }
     }
     void initialise().catch((cause: unknown) => {
@@ -277,8 +423,9 @@ export default function LibraryMap() {
       localMap?.remove();
       if (mapRef.current === localMap) mapRef.current = null;
       markers.clear();
+      routeLayers.mini = null;
     };
-  }, [loading, error, libraries, equipment]);
+  }, [loading, error, libraries, equipment, focusLocation]);
 
   // The fullscreen map has its own DOM container and Leaflet instance.
   // Resizing an existing mini-map into a fixed overlay can leave tiles blank.
@@ -288,6 +435,7 @@ export default function LibraryMap() {
     let disposed = false;
     let fullscreenMap: import("leaflet").Map | null = null;
     const fullscreenMarkers = fullMarkersRef.current;
+    const routeLayers = routeLayersRef.current;
     const resizeHandles: Array<ReturnType<typeof setTimeout>> = [];
 
     async function initialiseFullMap() {
@@ -318,12 +466,14 @@ export default function LibraryMap() {
           buildPopup(library, equipment.filter((item) => item.currentLocationId === library.id)),
           { maxWidth: 320 }
         );
-        marker.on("click", () => setSelectedId(library.id));
+        marker.on("click", () => focusLocation(library.id));
         fullscreenMarkers.set(library.id, marker);
       }
 
       const selection = selectedId ? fullscreenMarkers.get(selectedId) : null;
-      if (selection) {
+      if (routeRef.current) {
+        routeLayersRef.current.full = addRouteToMap(L, map, routeRef.current);
+      } else if (selection) {
         map.setView(selection.getLatLng(), 13);
         selection.openPopup();
       } else if (libraries.length > 0) {
@@ -350,11 +500,31 @@ export default function LibraryMap() {
       fullscreenMap?.remove();
       if (fullMapRef.current === fullscreenMap) fullMapRef.current = null;
       fullscreenMarkers.clear();
+      routeLayers.full = null;
     };
     // Opening/closing creates or removes a dedicated Leaflet instance.
     // Subsequent selection changes are managed by focusLocation().
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [expanded, loading, error, libraries, equipment]);
+  }, [expanded, loading, error, libraries, equipment, focusLocation]);
+
+  // Refresh the visible route without rebuilding collection point markers.
+  useEffect(() => {
+    let disposed = false;
+    async function updateRoute() {
+      const L = await import("leaflet");
+      if (disposed) return;
+      for (const mode of ["mini", "full"] as const) {
+        const map = mode === "mini" ? mapRef.current : fullMapRef.current;
+        routeLayersRef.current[mode]?.remove();
+        routeLayersRef.current[mode] = null;
+        if (map && route) {
+          routeLayersRef.current[mode] = addRouteToMap(L, map, route);
+        }
+      }
+    }
+    void updateRoute();
+    return () => { disposed = true; };
+  }, [route]);
 
   useEffect(() => {
     if (!expanded) return;
@@ -387,6 +557,45 @@ export default function LibraryMap() {
         </span>
       </div>
       {error && <p role="alert" className="mb-4 rounded-lg bg-red-50 p-3 text-sm text-red-800">{error}</p>}
+
+      <div className="mb-5 rounded-2xl border border-emerald-200 bg-white p-4 shadow-sm" aria-label="Route planner">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="font-bold text-slate-900">Route planner</h3>
+            <p className="text-sm text-slate-600">
+              {selectedId
+                ? `Destination: ${libraries.find((item) => item.id === selectedId)?.name ?? "Selected collection point"}`
+                : "Select a collection point to calculate a route."}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="button" onClick={locateUser} disabled={locating}
+              className="rounded-lg border border-emerald-700 px-3 py-2 text-sm font-semibold text-emerald-800 disabled:opacity-50">
+              {locating ? "Locating..." : origin ? "Update my location" : "Use my location"}
+            </button>
+            <label htmlFor="greenshare-route-mode" className="sr-only">Travel mode</label>
+            <select id="greenshare-route-mode" value={travelMode}
+              onChange={(event) => { setTravelMode(event.target.value as TravelMode); clearRoute(); }}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800">
+              <option value="driving">Driving</option>
+              <option value="walking">Walking</option>
+            </select>
+            <button type="button" onClick={() => void calculateRoute()}
+              disabled={!selectedId || !origin || routing}
+              className="rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50">
+              {routing ? "Calculating..." : "Calculate route"}
+            </button>
+            {route && <button type="button" onClick={clearRoute}
+              className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold text-slate-700">Clear route</button>}
+          </div>
+        </div>
+        {origin && <p className="mt-2 text-xs text-emerald-800">Your location is available for this session. It is sent only when you calculate a route.</p>}
+        {routeError && <p role="alert" className="mt-3 text-sm font-medium text-red-700">{routeError}</p>}
+        {route && <p role="status" className="mt-3 text-sm font-semibold text-emerald-900">
+          {route.mode === "walking" ? "Walking" : "Driving"} · {route.distanceMiles.toFixed(1)} miles · about {Math.max(1, Math.round(route.durationMinutes))} minutes
+          <button type="button" className="ml-3 underline" onClick={() => { window.location.hash = "greenshare-full-map"; }}>View directions</button>
+        </p>}
+      </div>
 
       <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(350px,0.85fr)]">
         <div className="grid content-start gap-3 sm:grid-cols-2" aria-label="Collection point list">
@@ -464,9 +673,31 @@ export default function LibraryMap() {
               </button>
             </div>
           </div>
-          <div ref={fullMapContainerRef}
-            className="min-h-0 w-full flex-1"
-            role="region" aria-label="Interactive fullscreen Leaflet map of GreenShare collection points" />
+          <div className="flex min-h-0 flex-1 flex-col gap-3 lg:flex-row">
+            <div ref={fullMapContainerRef}
+              className="min-h-60 w-full flex-1 lg:min-h-0"
+              role="region" aria-label="Interactive fullscreen Leaflet map of GreenShare collection points" />
+            {route && (
+              <aside className="max-h-65 w-full overflow-y-auto rounded-xl border border-slate-200 bg-white p-4 lg:max-h-none lg:w-80"
+                aria-label="Route directions">
+                <h3 className="font-bold text-slate-900">{route.mode === "walking" ? "Walking" : "Driving"} directions</h3>
+                <p className="mt-1 text-sm text-emerald-800">
+                  {route.distanceMiles.toFixed(1)} miles · about {Math.max(1, Math.round(route.durationMinutes))} minutes
+                </p>
+                <ol className="mt-4 list-inside list-decimal space-y-3 text-sm text-slate-700">
+                  {route.steps.map((step, index) => (
+                    <li key={`${index}-${step.instruction}`}>
+                      {step.instruction}
+                      <span className="ml-1 text-xs text-slate-500">
+                        ({step.distanceMiles.toFixed(2)} mi)
+                      </span>
+                    </li>
+                  ))}
+                </ol>
+                {route.steps.length === 0 && <p className="mt-3 text-sm text-slate-600">No detailed instructions were returned.</p>}
+              </aside>
+            )}
+          </div>
           <div className="px-3 py-2 text-xs text-slate-500">
             Demonstration locations are approximate. © OpenStreetMap contributors.
           </div>
