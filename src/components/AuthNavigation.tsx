@@ -10,6 +10,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 
 import { useAuth } from "@/lib/auth-context";
+import ReservationNotificationBell from "@/components/ReservationNotificationBell";
 
 // ======================================================
 // GREENSHARE — AUTHENTICATED NAVIGATION
@@ -162,6 +163,10 @@ export default function AuthNavigation() {
   return (
     <div className="flex flex-col items-end gap-2">
       <div className="flex items-center justify-end gap-3">
+
+        {/* WORKER NOTIFICATION BELL */}
+        {!isAdmin && <ReservationNotificationBell />}
+
 
         {/* ACCOUNT MENU */}
 

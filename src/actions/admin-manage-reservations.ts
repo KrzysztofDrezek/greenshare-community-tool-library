@@ -180,6 +180,34 @@ export async function adminEditReservation(
         id: ref.id, equipmentId: old.equipmentId, date: dates[index], reservedQuantity: updated[index],
       });
     });
+    // Keep an immutable, owner-scoped notification for the next Worker sign-in.
+    // Only actual changes generate a notice.
+    const changes: string[] = [];
+    if (reservation.rentalStartDate !== input.rentalStartDate) {
+      changes.push(`Start date: ${reservation.rentalStartDate} → ${input.rentalStartDate}`);
+    }
+    if (reservation.rentalDays !== newDays) {
+      changes.push(`Rental days: ${reservation.rentalDays} → ${newDays}`);
+    }
+    if (old.quantity !== newQuantity) {
+      changes.push(`Quantity: ${old.quantity} → ${newQuantity}`);
+    }
+    if (changes.length > 0) {
+      const workerId = requireId(reservation.workerId);
+      const notificationRef = adminDb.collection("users").doc(workerId)
+        .collection("notifications").doc();
+      tx.create(notificationRef, {
+        type: "reservation_changed",
+        reservationId,
+        equipmentName: typeof reservation.equipmentName === "string"
+          ? reservation.equipmentName : "Equipment",
+        changes,
+        message: "An administrator changed your reservation.",
+        createdAt: FieldValue.serverTimestamp(),
+        readAt: null,
+        actorUid: adminUid,
+      });
+    }
     tx.update(reservationRef, {
       date: input.rentalStartDate,
       rentalStartDate: input.rentalStartDate,
@@ -229,6 +257,19 @@ export async function adminCancelReservation(
       return count - current.quantity;
     });
     refs.forEach((item, index) => tx.update(item, { reservedQuantity: updated[index] }));
+    const workerId = requireId(data.workerId);
+    const notificationRef = adminDb.collection("users").doc(workerId)
+      .collection("notifications").doc();
+    tx.create(notificationRef, {
+      type: "reservation_cancelled",
+      reservationId,
+      equipmentName: typeof data.equipmentName === "string" ? data.equipmentName : "Equipment",
+      changes: [],
+      message: "An administrator cancelled your reservation.",
+      createdAt: FieldValue.serverTimestamp(),
+      readAt: null,
+      actorUid: adminUid,
+    });
     tx.update(ref, {
       status: "cancelled",
       cancelledAt: FieldValue.serverTimestamp(),
