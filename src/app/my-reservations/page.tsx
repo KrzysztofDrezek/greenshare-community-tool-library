@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import type { PickupSlot } from "@/lib/availability-slots";
 
 import { auth } from "@/lib/firebase";
 import { useAuth } from "@/lib/auth-context";
@@ -64,6 +65,13 @@ function statusLabel(value: string): string {
   }
 }
 
+// Existing read action may not yet expose pickupSlot. Legacy bookings are Morning.
+// The new read action will preserve this field after the slot migration.
+function reservationPickupSlot(item: MyReservation): PickupSlot {
+  const value = (item as MyReservation & { pickupSlot?: unknown }).pickupSlot;
+  return value === "evening" ? "evening" : "morning";
+}
+
 function canModify(item: MyReservation): boolean {
   return item.status === "active" &&
     item.returnStatus === "not_collected" &&
@@ -97,6 +105,7 @@ function ReservationCard({ item, busy, onEdit, onCancel }: {
         <div><p className="text-slate-500">Rental start</p><p className="mt-1 font-semibold">{formatCalendarDate(item.rentalStartDate)}</p></div>
         <div><p className="text-slate-500">Final rental day</p><p className="mt-1 font-semibold">{formatCalendarDate(item.rentalEndDate)}</p></div>
         <div><p className="text-slate-500">Rental duration</p><p className="mt-1 font-semibold">{item.rentalDays} {item.rentalDays === 1 ? "day" : "days"}</p></div>
+        <div><p className="text-slate-500">Pickup time</p><p className="mt-1 font-semibold">{reservationPickupSlot(item) === "evening" ? "Afternoon (17:00)" : "Morning (09:00)"}</p></div>
         <div><p className="text-slate-500">Quantity</p><p className="mt-1 font-semibold">{item.quantity}</p></div>
         <div><p className="text-slate-500">Pickup location</p><p className="mt-1 font-semibold">{item.pickupLocationName}</p></div>
         <div><p className="text-slate-500">Return location</p><p className="mt-1 font-semibold">{item.returnLocationName}</p></div>
@@ -141,11 +150,12 @@ function EditReservationModal({ item, saving, error, onClose, onSave }: {
   saving: boolean;
   error: string;
   onClose: () => void;
-  onSave: (date: string, days: number, quantity: number) => Promise<void>;
+  onSave: (date: string, days: number, quantity: number, pickupSlot: PickupSlot) => Promise<void>;
 }) {
   const [date, setDate] = useState(item.rentalStartDate);
   const [days, setDays] = useState(item.rentalDays);
   const [quantity, setQuantity] = useState(item.quantity);
+  const [pickupSlot, setPickupSlot] = useState<PickupSlot>(reservationPickupSlot(item));
   const [formError, setFormError] = useState("");
 
   const dateIndex = RENTAL_DATES.findIndex((value) => value === date);
@@ -174,7 +184,7 @@ function EditReservationModal({ item, saving, error, onClose, onSave }: {
       return;
     }
     setFormError("");
-    await onSave(date, days, quantity);
+    await onSave(date, days, quantity, pickupSlot);
   }
 
   return (
@@ -222,6 +232,16 @@ function EditReservationModal({ item, saving, error, onClose, onSave }: {
                 className="w-full rounded-lg border border-slate-300 bg-white p-3" />
             </div>
           </div>
+          <div>
+            <label htmlFor="edit-pickup-slot" className="mb-2 block text-sm font-semibold">Pickup time</label>
+            <select id="edit-pickup-slot" value={pickupSlot}
+              onChange={(event) => { setPickupSlot(event.target.value as PickupSlot); setFormError(""); }}
+              className="w-full rounded-lg border border-slate-300 bg-white p-3">
+              <option value="morning">Morning — from 09:00</option>
+              <option value="evening">Afternoon — from 17:00</option>
+            </select>
+            <p className="mt-1 text-xs text-slate-500">Availability is checked for the full rental period including the return morning.</p>
+          </div>
           <div className="rounded-xl bg-emerald-50 p-4 text-sm text-emerald-950">
             <p>Final rental day: <strong>{endDate ? formatCalendarDate(endDate) : "Invalid duration"}</strong></p>
             <p className="mt-2">Return by: <strong>{returnDate ? `${formatCalendarDate(returnDate)}, 15:00` : "Invalid duration"}</strong></p>
@@ -251,6 +271,7 @@ export default function MyReservationsPage() {
   const [reservations, setReservations] = useState<MyReservation[]>([]);
   const [notifications, setNotifications] = useState<ReservationNotification[]>([]);
   const [notificationsError, setNotificationsError] = useState("");
+  const [showReadNotifications, setShowReadNotifications] = useState(false);
   const [markingId, setMarkingId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -309,6 +330,7 @@ export default function MyReservationsPage() {
   }, [filter, reservations]);
 
   const unreadCount = notifications.filter((item) => item.readAt === null).length;
+  const visibleNotifications = showReadNotifications ? notifications : notifications.filter((item) => item.readAt === null);
 
   async function handleMarkNotificationRead(notificationId: string) {
     if (!firebaseUser || markingId !== null) return;
@@ -356,7 +378,7 @@ export default function MyReservationsPage() {
     }
   }
 
-  async function handleSave(date: string, days: number, quantity: number) {
+  async function handleSave(date: string, days: number, quantity: number, pickupSlot: PickupSlot) {
     if (!editing || savingId || cancellingId || !firebaseUser) return;
     const targetId = editing.id;
     setSavingId(targetId);
@@ -369,6 +391,7 @@ export default function MyReservationsPage() {
         rentalStartDate: date,
         rentalDays: days,
         quantity,
+        pickupSlot,
       });
       setEditing(null);
       await loadReservations(true);
@@ -414,12 +437,18 @@ export default function MyReservationsPage() {
               <h2 id="reservation-notifications-heading" className="text-xl font-bold text-slate-900">
                 Reservation Notifications
               </h2>
-              <span className="rounded-full bg-emerald-100 px-3 py-1 text-sm font-semibold text-emerald-900">
-                {unreadCount} unread
-              </span>
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="rounded-full bg-emerald-100 px-3 py-1 text-sm font-semibold text-emerald-900">
+                  {unreadCount} unread
+                </span>
+                <button type="button" onClick={() => setShowReadNotifications((current) => !current)}
+                  className="rounded-lg border border-emerald-700 px-3 py-2 text-sm font-semibold text-emerald-800 hover:bg-emerald-50">
+                  {showReadNotifications ? "Hide read notifications" : "Show read history"}
+                </button>
+              </div>
             </div>
             <p className="mt-2 text-sm text-slate-600">
-              Updates made by an administrator are saved here and remain available after you sign in again.
+              New notifications appear here. Read notifications are hidden by default and can be reopened with Show read history.
             </p>
             {notificationsError && (
               <p role="alert" className="mt-4 rounded-lg bg-red-50 p-3 text-sm text-red-800">
@@ -428,13 +457,13 @@ export default function MyReservationsPage() {
             )}
             {loading ? (
               <p className="mt-5 text-sm text-slate-600">Loading notifications...</p>
-            ) : notifications.length === 0 ? (
+            ) : visibleNotifications.length === 0 ? (
               <p className="mt-5 rounded-xl border border-dashed border-slate-200 p-5 text-sm text-slate-500">
-                No reservation notifications yet.
+                {notifications.length === 0 ? "No reservation notifications yet." : "You are all caught up — no unread notifications."}
               </p>
             ) : (
               <ul className="mt-5 space-y-3">
-                {notifications.map((notification) => (
+                {visibleNotifications.map((notification) => (
                   <li key={notification.id}
                     className={`rounded-xl border p-4 ${
                       notification.readAt === null

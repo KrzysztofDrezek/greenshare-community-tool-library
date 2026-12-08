@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import Link from "next/link";
+import type { PickupSlot } from "@/lib/availability-slots";
 import { getAdminReservations, type AdminReservationItem } from "@/actions/admin-reservations";
 import {
   adminCancelReservation,
@@ -20,9 +21,22 @@ type EditState = {
   rentalStartDate: string;
   rentalDays: number;
   quantity: number;
+  pickupSlot: PickupSlot;
 };
 
 const BOOKING_DATES = ["2027-02-01", "2027-02-02", "2027-02-03"] as const;
+
+// Until the admin read action exposes pickupSlot explicitly, legacy records
+// (and read responses without the property) display as Morning.
+function reservationPickupSlot(item: AdminReservationItem): PickupSlot {
+  const value = (item as AdminReservationItem & { pickupSlot?: unknown }).pickupSlot;
+  return value === "evening" ? "evening" : "morning";
+}
+
+function pickupSlotLabel(slot: PickupSlot): string {
+  return slot === "evening" ? "Afternoon (17:00)" : "Morning (09:00)";
+}
+
 
 function formatMoney(pence: number): string {
   return new Intl.NumberFormat("en-GB", { style: "currency", currency: "GBP" }).format(pence / 100);
@@ -137,6 +151,7 @@ export default function AdminReservationsPage() {
       rentalStartDate: item.rentalStartDate,
       rentalDays: item.rentalDays,
       quantity: item.quantity,
+      pickupSlot: reservationPickupSlot(item),
     });
     setError("");
     setMessage("");
@@ -157,6 +172,7 @@ export default function AdminReservationsPage() {
         rentalStartDate: editing.rentalStartDate,
         rentalDays: editing.rentalDays,
         quantity: editing.quantity,
+        pickupSlot: editing.pickupSlot,
       });
       setEditing(null);
       setMessage("Reservation updated successfully. Inventory has been recalculated.");
@@ -291,6 +307,7 @@ export default function AdminReservationsPage() {
                   <div><dt className="text-slate-500">Return location</dt><dd className="mt-1 font-semibold">{item.returnLocationName}</dd></div>
                   <div><dt className="text-slate-500">Return status</dt><dd className="mt-1 font-semibold capitalize">{item.returnStatus.replaceAll("_", " ")}</dd></div>
                   <div><dt className="text-slate-500">Rental days</dt><dd className="mt-1 font-semibold">{item.rentalDays}</dd></div>
+                  <div><dt className="text-slate-500">Pickup time</dt><dd className="mt-1 font-semibold">{pickupSlotLabel(reservationPickupSlot(item))}</dd></div>
                 </dl>
                 {canManage(item) && (
                   <div className="mt-5 flex flex-wrap gap-3 border-t border-slate-100 pt-4">
@@ -333,6 +350,17 @@ export default function AdminReservationsPage() {
                     {Array.from({ length: maximumRentalDays }, (_, index) => index + 1).map((days) => (
                       <option key={days} value={days}>{days} {days === 1 ? "day" : "days"}</option>
                     ))}
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="admin-edit-pickup-slot" className="mb-2 block text-sm font-semibold">Pickup time</label>
+                  <select id="admin-edit-pickup-slot" value={editing.pickupSlot}
+                    onChange={(event) => setEditing((previous) => previous ? {
+                      ...previous, pickupSlot: event.target.value as PickupSlot,
+                    } : null)} disabled={saving}
+                    className="w-full rounded-lg border border-slate-300 bg-white p-3">
+                    <option value="morning">Morning — 09:00</option>
+                    <option value="evening">Afternoon — 17:00</option>
                   </select>
                 </div>
                 <div>

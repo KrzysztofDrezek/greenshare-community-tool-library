@@ -1,5 +1,5 @@
 /*
- * GreenShare CON-001 — automated real-world simultaneous booking test.
+ * GreenShare CON-001 â€” automated real-world simultaneous booking test.
  *
  * Run from project root with `npm run dev` running:
  *   npm install -D playwright
@@ -15,6 +15,10 @@
  * Never tests using existing stock. Never alters other equipment.
  * The service-account key is read locally, never printed or sent to a browser.
  */
+
+/*
+eslint-disable @typescript-eslint/no-require-imports
+*/
 
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');

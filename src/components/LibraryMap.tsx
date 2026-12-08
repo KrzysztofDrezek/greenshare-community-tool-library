@@ -36,6 +36,10 @@ interface RouteResult {
 }
 interface Coordinates { latitude: number; longitude: number }
 
+type PickupSlot = "morning" | "evening";
+const BOOKING_DATES = ["2027-02-01", "2027-02-02", "2027-02-03"] as const;
+type SlotAvailability = Record<string, Record<string, { morning: number; evening: number }>>;
+
 interface MapEquipment {
   id: string;
   name: string;
@@ -54,7 +58,14 @@ function formatGBP(pence: number): string {
   }).format(pence / 100);
 }
 
-function buildPopup(library: MapLibrary, equipment: MapEquipment[]): HTMLDivElement {
+function buildPopup(
+  library: MapLibrary,
+  equipment: MapEquipment[],
+  date: string,
+  slot: PickupSlot,
+  availability: SlotAvailability | null,
+  availabilityError: string,
+): HTMLDivElement {
   const wrapper = document.createElement("div");
   wrapper.style.minWidth = "210px";
   wrapper.style.maxWidth = "290px";
@@ -77,6 +88,12 @@ function buildPopup(library: MapLibrary, equipment: MapEquipment[]): HTMLDivElem
   summary.style.margin = "0 0 8px";
   wrapper.append(summary);
 
+  const selection = document.createElement("p");
+  selection.textContent = `Selected date: ${date.split("-").reverse().join("/")} · ${slot === "morning" ? "Morning (09:00)" : "Afternoon (17:00)"}`;
+  selection.style.margin = "3px 0 8px";
+  selection.style.fontSize = "12px";
+  wrapper.append(selection);
+
   if (equipment.length === 0) {
     const empty = document.createElement("p");
     empty.textContent = "No approved equipment currently listed here.";
@@ -98,10 +115,28 @@ function buildPopup(library: MapLibrary, equipment: MapEquipment[]): HTMLDivElem
     const name = document.createElement("div");
     name.textContent = `${item.name} — ${formatGBP(item.dailyPricePence)}/day`;
     row.append(name);
+    const available = availability?.[item.id]?.[date]?.[slot];
+    const stock = document.createElement("p");
+    stock.style.fontSize = "12px";
+    stock.style.margin = "3px 0";
+    if (typeof available === "number" && Number.isSafeInteger(available) && available >= 0) {
+      stock.textContent = available === 0 ? "Unavailable for selected slot" : `${available} unit(s) available`;
+      stock.style.color = available === 0 ? "#b91c1c" : "#047857";
+      stock.style.fontWeight = "600";
+    } else {
+      stock.textContent = availabilityError ? "Availability temporarily unavailable" : "Checking availability...";
+      stock.style.color = "#64748b";
+    }
+    row.append(stock);
     const link = document.createElement("a");
-    link.href = `/borrow?equipmentId=${encodeURIComponent(item.id)}`;
+    link.href = `/borrow?equipmentId=${encodeURIComponent(item.id)}&date=${encodeURIComponent(date)}&pickupSlot=${encodeURIComponent(slot)}`;
     link.textContent = "Borrow this equipment";
-    link.style.color = "#047857";
+    if (typeof available === "number" && available === 0) {
+      link.textContent = "View equipment (unavailable for this slot)";
+      link.style.color = "#64748b";
+    } else {
+      link.style.color = "#047857";
+    }
     link.style.textDecoration = "underline";
     link.style.fontWeight = "600";
     row.append(link);
@@ -152,6 +187,14 @@ export default function LibraryMap() {
   const markersRef = useRef<Map<string, import("leaflet").Marker>>(new Map());
   const [libraries, setLibraries] = useState<MapLibrary[]>([]);
   const [equipment, setEquipment] = useState<MapEquipment[]>([]);
+  const [selectedDate, setSelectedDate] = useState<string>(BOOKING_DATES[0]);
+  const [selectedSlot, setSelectedSlot] = useState<PickupSlot>("morning");
+  const [slotAvailability, setSlotAvailability] = useState<SlotAvailability | null>(null);
+  const [availabilityError, setAvailabilityError] = useState("");
+  const [availabilityUpdatedAt, setAvailabilityUpdatedAt] = useState<string | null>(null);
+  const availabilitySnapshotRef = useRef<{
+    date: string; slot: PickupSlot; data: SlotAvailability | null; error: string;
+  }>({ date: BOOKING_DATES[0], slot: "morning", data: null, error: "" });
   const [selectedId, setSelectedId] = useState<string | null>(null);
   // A distinct Leaflet instance is used for fullscreen mode.
   // The URL hash preserves the open view after a browser refresh.
@@ -173,6 +216,69 @@ export default function LibraryMap() {
     full: import("leaflet").LayerGroup | null;
   }>({ mini: null, full: null });
   const routeRequestRef = useRef(0);
+
+  // Read public, aggregate equipment quantities; never fetch Worker reservations.
+  // A fresh server-side Firestore check remains authoritative on submission.
+  useEffect(() => {
+    let cancelled = false;
+    async function refreshAvailability() {
+      try {
+        const response = await fetch("/api/availability", { cache: "no-store" });
+        if (!response.ok) throw new Error("Availability service is unavailable.");
+        const payload: unknown = await response.json();
+        if (!payload || typeof payload !== "object" || !("availabilitySlots" in payload)) {
+          throw new Error("Invalid inventory response.");
+        }
+        const data = payload as { availabilitySlots: unknown; updatedAt?: unknown };
+        if (!data.availabilitySlots || typeof data.availabilitySlots !== "object" || Array.isArray(data.availabilitySlots)) {
+          throw new Error("Invalid inventory counts.");
+        }
+        const result = data.availabilitySlots as SlotAvailability;
+        for (const byDate of Object.values(result)) {
+          if (!byDate || typeof byDate !== "object" || Array.isArray(byDate)) throw new Error("Invalid inventory date.");
+          for (const counts of Object.values(byDate)) {
+            if (!counts || !Number.isSafeInteger(counts.morning) || counts.morning < 0 ||
+                !Number.isSafeInteger(counts.evening) || counts.evening < 0) {
+              throw new Error("Invalid inventory quantity.");
+            }
+          }
+        }
+        if (!cancelled) {
+          setSlotAvailability(result);
+          setAvailabilityError("");
+          setAvailabilityUpdatedAt(typeof data.updatedAt === "string" ? data.updatedAt : null);
+        }
+      } catch {
+        if (!cancelled) {
+          setSlotAvailability(null); // Never display stale counts as current.
+          setAvailabilityError("Live inventory could not be loaded. Please try again.");
+          setAvailabilityUpdatedAt(null);
+        }
+      }
+    }
+    void refreshAvailability();
+    const interval = window.setInterval(() => void refreshAvailability(), 8000);
+    return () => { cancelled = true; window.clearInterval(interval); };
+  }, []);
+
+  // Refresh popup content without recreating the map or losing GPS routes.
+  useEffect(() => {
+    availabilitySnapshotRef.current = {
+      date: selectedDate, slot: selectedSlot, data: slotAvailability, error: availabilityError,
+    };
+    for (const markerCollection of [markersRef.current, fullMarkersRef.current]) {
+      for (const library of libraries) {
+        const marker = markerCollection.get(library.id);
+        if (marker) {
+          marker.setPopupContent(buildPopup(
+            library,
+            equipment.filter((item) => item.currentLocationId === library.id),
+            selectedDate, selectedSlot, slotAvailability, availabilityError,
+          ));
+        }
+      }
+    }
+  }, [libraries, equipment, selectedDate, selectedSlot, slotAvailability, availabilityError]);
 
   function locateUser() {
     if (!("geolocation" in navigator)) {
@@ -397,7 +503,9 @@ export default function LibraryMap() {
           title: library.name,
         }).addTo(map);
         marker.bindPopup(
-          buildPopup(library, equipment.filter((item) => item.currentLocationId === library.id)),
+          buildPopup(library, equipment.filter((item) => item.currentLocationId === library.id),
+            availabilitySnapshotRef.current.date, availabilitySnapshotRef.current.slot,
+            availabilitySnapshotRef.current.data, availabilitySnapshotRef.current.error),
           { maxWidth: 320 }
         );
         marker.on("click", () => focusLocation(library.id));
@@ -463,7 +571,9 @@ export default function LibraryMap() {
           icon, title: library.name,
         }).addTo(map);
         marker.bindPopup(
-          buildPopup(library, equipment.filter((item) => item.currentLocationId === library.id)),
+          buildPopup(library, equipment.filter((item) => item.currentLocationId === library.id),
+            availabilitySnapshotRef.current.date, availabilitySnapshotRef.current.slot,
+            availabilitySnapshotRef.current.data, availabilitySnapshotRef.current.error),
           { maxWidth: 320 }
         );
         marker.on("click", () => focusLocation(library.id));
@@ -557,6 +667,30 @@ export default function LibraryMap() {
         </span>
       </div>
       {error && <p role="alert" className="mb-4 rounded-lg bg-red-50 p-3 text-sm text-red-800">{error}</p>}
+
+      <div className="mb-5 rounded-2xl border border-emerald-200 bg-white p-4 shadow-sm" aria-label="Equipment availability selection">
+        <h3 className="font-bold text-slate-900">Equipment availability</h3>
+        <p className="mt-1 text-sm text-slate-600">Choose a date and pickup time to see remaining units in each map popup.</p>
+        <div className="mt-3 flex flex-wrap items-end gap-3">
+          <label className="text-sm font-semibold text-slate-800">Date
+            <select value={selectedDate} onChange={(event) => setSelectedDate(event.target.value)}
+              className="mt-1 block rounded-lg border border-slate-300 bg-white px-3 py-2">
+              <option value="2027-02-01">1 February 2027</option>
+              <option value="2027-02-02">2 February 2027</option>
+              <option value="2027-02-03">3 February 2027</option>
+            </select>
+          </label>
+          <label className="text-sm font-semibold text-slate-800">Pickup time
+            <select value={selectedSlot} onChange={(event) => setSelectedSlot(event.target.value as PickupSlot)}
+              className="mt-1 block rounded-lg border border-slate-300 bg-white px-3 py-2">
+              <option value="morning">Morning · 09:00</option>
+              <option value="evening">Afternoon · 17:00</option>
+            </select>
+          </label>
+        </div>
+        {availabilityError && <p role="status" className="mt-2 text-sm text-amber-700">{availabilityError}</p>}
+        {!availabilityError && <p className="mt-2 text-xs text-slate-500">Quantities refresh about every 8 seconds. Booking confirmation always checks Firestore again.{availabilityUpdatedAt ? ` Last updated ${new Date(availabilityUpdatedAt).toLocaleTimeString("en-GB")}.` : ""}</p>}
+      </div>
 
       <div className="mb-5 rounded-2xl border border-emerald-200 bg-white p-4 shadow-sm" aria-label="Route planner">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -662,7 +796,17 @@ export default function LibraryMap() {
               <p className="font-semibold text-slate-900">GreenShare full map</p>
               <p className="text-xs text-slate-500">{selectedId ? "Selected location" : "Showing all locations"}</p>
             </div>
-            <div className="flex flex-wrap gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <label htmlFor="greenshare-full-date" className="sr-only">Availability date</label>
+              <select id="greenshare-full-date" value={selectedDate} onChange={(event) => setSelectedDate(event.target.value)}
+                className="rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs">
+                <option value="2027-02-01">1 Feb</option><option value="2027-02-02">2 Feb</option><option value="2027-02-03">3 Feb</option>
+              </select>
+              <label htmlFor="greenshare-full-slot" className="sr-only">Pickup time</label>
+              <select id="greenshare-full-slot" value={selectedSlot} onChange={(event) => setSelectedSlot(event.target.value as PickupSlot)}
+                className="rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs">
+                <option value="morning">Morning 09:00</option><option value="evening">Afternoon 17:00</option>
+              </select>
               <button type="button" onClick={showAll}
                 className="rounded-lg border border-emerald-700 px-3 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-50">
                 Show all

@@ -78,6 +78,19 @@ const promotions: Promotion[] = [
 const ALL_CITIES = "all";
 const ALL_LOCATIONS = "all";
 
+const BOOKING_DATES = [
+  { value: "2027-02-01", label: "1 February 2027" },
+  { value: "2027-02-02", label: "2 February 2027" },
+  { value: "2027-02-03", label: "3 February 2027" },
+] as const;
+
+const STOCK_REFRESH_MS = 8000;
+type PickupSlot = "morning" | "evening";
+type SlotAvailabilityTable = Record<
+  string,
+  Record<string, { morning: number; evening: number }>
+>;
+
 // ======================================================
 // HELPERS
 // ======================================================
@@ -192,6 +205,12 @@ export default function HomePage() {
 
   const [search, setSearch] = useState("");
 
+  const [selectedDate, setSelectedDate] = useState("2027-02-01");
+  const [selectedSlot, setSelectedSlot] = useState<PickupSlot>("morning");
+  const [availability, setAvailability] = useState<SlotAvailabilityTable>({});
+  const [availabilityLoading, setAvailabilityLoading] = useState(true);
+  const [availabilityError, setAvailabilityError] = useState("");
+
   const [activeSlide, setActiveSlide] = useState(0);
 
   const [carouselPaused, setCarouselPaused] =
@@ -283,6 +302,55 @@ export default function HomePage() {
 
     return () => {
       cancelled = true;
+    };
+  }, []);
+
+  // ----------------------------------------------------
+  // DATE-SPECIFIC STOCK: read-only API, refreshed every 8s
+  // ----------------------------------------------------
+
+  useEffect(() => {
+    let cancelled = false;
+    let requestInProgress = false;
+
+    async function updateAvailability() {
+      if (requestInProgress) return;
+      requestInProgress = true;
+      try {
+        const response = await fetch("/api/availability", { cache: "no-store" });
+        if (!response.ok) throw new Error("Availability service unavailable");
+        const body: { availabilitySlots?: SlotAvailabilityTable } = await response.json();
+        if (
+          !body.availabilitySlots ||
+          typeof body.availabilitySlots !== "object" ||
+          Array.isArray(body.availabilitySlots)
+        ) {
+          throw new Error("Invalid availability response");
+        }
+        if (!cancelled) {
+          setAvailability(body.availabilitySlots);
+          setAvailabilityError("");
+        }
+      } catch {
+        if (!cancelled) {
+          // Fail closed: never display stale stock as currently available.
+          setAvailability({});
+          setAvailabilityError("Current availability could not be checked.");
+        }
+      } finally {
+        requestInProgress = false;
+        if (!cancelled) setAvailabilityLoading(false);
+      }
+    }
+
+    void updateAvailability();
+    const interval = window.setInterval(() => void updateAvailability(), STOCK_REFRESH_MS);
+    const onFocus = () => void updateAvailability();
+    window.addEventListener("focus", onFocus);
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+      window.removeEventListener("focus", onFocus);
     };
   }, []);
 
@@ -408,6 +476,7 @@ export default function HomePage() {
     setSelectedCategory("all");
     setSelectedCity(ALL_CITIES);
     setSelectedLocation(ALL_LOCATIONS);
+    setSelectedDate("2027-02-01");
   }
 
   // ====================================================
@@ -706,7 +775,7 @@ export default function HomePage() {
 
           {/* FILTERS */}
 
-          <div className="grid gap-4 md:grid-cols-3">
+          <div className="grid gap-4 md:grid-cols-4">
             <div>
               <label
                 htmlFor="equipment-search"
@@ -786,7 +855,43 @@ export default function HomePage() {
                 ))}
               </select>
             </div>
+
+            <div>
+              <label htmlFor="booking-date-filter" className="mb-2 block text-sm font-semibold">
+                Borrowing date
+              </label>
+              <select
+                id="booking-date-filter"
+                value={selectedDate}
+                onChange={(event) => setSelectedDate(event.target.value)}
+                className="w-full rounded-xl border border-slate-300 bg-white px-4 py-3"
+              >
+                {BOOKING_DATES.map((date) => (
+                  <option key={date.value} value={date.value}>{date.label}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="booking-slot-filter" className="mb-2 block text-sm font-semibold">
+                Pickup time
+              </label>
+              <select
+                id="booking-slot-filter"
+                value={selectedSlot}
+                onChange={(event) => setSelectedSlot(event.target.value as PickupSlot)}
+                className="w-full rounded-xl border border-slate-300 bg-white px-4 py-3"
+              >
+                <option value="morning">Morning — from 09:00</option>
+                <option value="evening">Afternoon — from 17:00</option>
+              </select>
+            </div>
           </div>
+
+          <p role="status" aria-live="polite" className="mt-3 text-sm text-slate-600">
+            {availabilityLoading
+              ? "Checking stock availability..."
+              : availabilityError || "Stock availability updates automatically every 8 seconds."}
+          </p>
 
           {/* CATEGORY BUTTONS */}
 
@@ -861,6 +966,9 @@ export default function HomePage() {
                   const library = locationsById.get(
                     item.currentLocationId
                   );
+                  const availableCount = availability[item.id]?.[selectedDate]?.[selectedSlot];
+                  const stockKnown = typeof availableCount === "number";
+                  const isSoldOut = stockKnown && availableCount <= 0;
 
                   return (
                     <article
@@ -908,8 +1016,13 @@ export default function HomePage() {
                           </p>
 
                           <p>
-                            <strong>Stock:</strong>{" "}
+                            <strong>Total inventory:</strong>{" "}
                             {item.totalStock}
+                          </p>
+                          <p role="status" className={isSoldOut ? "font-semibold text-red-700" : "font-semibold text-emerald-800"}>
+                            <strong>Available on {selectedDate} ({selectedSlot === "morning" ? "09:00" : "17:00"}):</strong>{" "}
+                            {stockKnown ? `${availableCount} unit(s)` : "Checking..."}
+                            {isSoldOut ? " — Unavailable" : ""}
                           </p>
 
                           <p>
@@ -947,13 +1060,21 @@ export default function HomePage() {
                             <span className="rounded-lg bg-slate-100 px-4 py-3 text-sm text-slate-500">
                               Checking session...
                             </span>
-                          ) : isAuthenticated ? (
-                            <span
-                              className="rounded-lg bg-emerald-50 px-4 py-3 text-center text-sm font-semibold text-emerald-800"
-                              title="Reservation functionality is being developed"
-                            >
-                              Reservations coming soon
+                          ) : isSoldOut ? (
+                            <span className="rounded-lg bg-red-50 px-4 py-3 text-center text-sm font-semibold text-red-700">
+                              Unavailable
                             </span>
+                          ) : !stockKnown ? (
+                            <span className="rounded-lg bg-slate-100 px-4 py-3 text-center text-sm font-semibold text-slate-600">
+                              Checking stock...
+                            </span>
+                          ) : isAuthenticated ? (
+                            <Link
+                              href={`/borrow?equipmentId=${encodeURIComponent(item.id)}&date=${encodeURIComponent(selectedDate)}&pickupSlot=${encodeURIComponent(selectedSlot)}`}
+                              className="rounded-lg bg-emerald-700 px-4 py-3 text-center text-sm font-semibold text-white hover:bg-emerald-800"
+                            >
+                              Borrow this equipment
+                            </Link>
                           ) : (
                             <Link
                               href="/login"

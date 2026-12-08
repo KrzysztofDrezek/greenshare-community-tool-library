@@ -19,6 +19,7 @@ export interface MyReservation {
   rentalStartDate: string;
   rentalEndDate: string;
   rentalDays: number;
+  pickupSlot: "morning" | "evening";
   returnDeadline: string;
   pickupLocationId: string;
   pickupLocationName: string;
@@ -93,6 +94,11 @@ export async function getMyReservations(
       ),
       rentalEndDate: readString(data.rentalEndDate),
       rentalDays: readNonNegativeInteger(data.rentalDays),
+      // Existing reservations created before slot migration default to Morning.
+      pickupSlot:
+        data.pickupSlot === "evening"
+          ? ("evening" as const)
+          : ("morning" as const),
       returnDeadline: readString(data.returnDeadline),
       pickupLocationId: readString(
         data.pickupLocationId,

@@ -1,4 +1,3 @@
-
 "use client";
 
 import {
@@ -17,6 +16,7 @@ import {
 } from "firebase/firestore";
 
 import { createReservation } from "@/actions/reservations";
+import { calculateSlotPeriod, type PickupSlot } from "@/lib/availability-slots";
 
 import { RENTAL_TERMS_VERSION } from "@/lib/rental-constants";
 
@@ -60,6 +60,9 @@ const RESERVATION_DATES = [
 
 const MAX_RENTAL_DAYS = 3;
 const MAX_QUANTITY = 50;
+const AVAILABILITY_POLL_MS = 8000;
+type AvailabilityTable = Record<string, Record<string, number>>;
+type SlotAvailabilityTable = Record<string, Record<string, { morning: number; evening: number }>>;
 
 // ------------------------------------------------------
 // FORMATTING
@@ -163,6 +166,7 @@ export default function BorrowPage() {
     useState(1);
 
   const [quantity, setQuantity] = useState(1);
+  const [pickupSlot, setPickupSlot] = useState<PickupSlot>("morning");
 
   const [
     returnLocationId,
@@ -180,6 +184,10 @@ export default function BorrowPage() {
 
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
+  const [availabilitySlots, setAvailabilitySlots] = useState<SlotAvailabilityTable>({});
+  const [slotModelActive, setSlotModelActive] = useState(false);
+  const [availabilityError, setAvailabilityError] = useState("");
+  const [availabilityLoading, setAvailabilityLoading] = useState(true);
 
   // ----------------------------------------------------
   // SELECTED EQUIPMENT
@@ -233,6 +241,71 @@ export default function BorrowPage() {
     dailyPricePence *
     quantity *
     effectiveRentalDays;
+
+  // Indicative stock for every occupied slot, including the return morning.
+  // Firestore's transaction remains the authoritative check at confirmation.
+  const selectedSlotStock = selectedEquipment
+    ? availabilitySlots[selectedEquipment.id]
+    : undefined;
+
+  const availableForPeriod = (
+    startDate: string,
+    days: number,
+    slot: PickupSlot,
+  ): number | null => {
+    if (!selectedSlotStock) return null;
+    const period = calculateSlotPeriod(startDate, days, slot);
+    const quantities = period.occupiedSlots.map(
+      ({ date: occupiedDate, slot: occupiedSlot }) =>
+        selectedSlotStock[occupiedDate]?.[occupiedSlot],
+    );
+    if (quantities.some((count) => typeof count !== "number")) return null;
+    return Math.min(...(quantities as number[]));
+  };
+
+  const availableNow = availableForPeriod(date, effectiveRentalDays, pickupSlot);
+  const stockInsufficient = availableNow !== null && quantity > availableNow;
+  const nextAvailableOption = selectedEquipment && stockInsufficient
+    ? RESERVATION_DATES.flatMap(({ value }) =>
+        (["morning", "evening"] as const).map((slot) => ({ date: value, slot })),
+      ).find((option) => {
+        if (option.date < date) return false;
+        if (getMaximumRentalDays(option.date) < effectiveRentalDays) return false;
+        const free = availableForPeriod(option.date, effectiveRentalDays, option.slot);
+        return free !== null && free >= quantity;
+      })
+    : undefined;
+
+  useEffect(() => {
+    let cancelled = false;
+    async function refreshAvailability() {
+      try {
+        const response = await fetch("/api/availability", { cache: "no-store" });
+        if (!response.ok) throw new Error("Availability request failed.");
+        const result: { availability?: AvailabilityTable; availabilitySlots?: SlotAvailabilityTable; slotModelActive?: boolean } = await response.json();
+        if (!result.availability || typeof result.availability !== "object" ||
+            !result.availabilitySlots || typeof result.availabilitySlots !== "object") {
+          throw new Error("Invalid availability response.");
+        }
+        if (!cancelled) {
+          setAvailabilitySlots(result.availabilitySlots);
+          setSlotModelActive(result.slotModelActive === true);
+          setAvailabilityError("");
+        }
+      } catch {
+        if (!cancelled) {
+          setAvailabilitySlots({});
+          setSlotModelActive(false);
+          setAvailabilityError("Live availability could not be loaded. Final stock is still validated on submission.");
+        }
+      } finally {
+        if (!cancelled) setAvailabilityLoading(false);
+      }
+    }
+    void refreshAvailability();
+    const timer = window.setInterval(() => void refreshAvailability(), AVAILABILITY_POLL_MS);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, []);
 
   // ----------------------------------------------------
   // LOAD APPROVED CATALOGUE
@@ -335,10 +408,12 @@ export default function BorrowPage() {
           setEquipment(equipmentItems);
           setLibraries(libraryItems);
 
-          // Preselect the equipment clicked in the public catalogue.
-          const requestedEquipmentId = new URLSearchParams(
-            window.location.search
-          ).get("equipmentId");
+          // Restore catalogue selection from the URL after loading approved equipment.
+          // Ignore invalid or unsupported parameters instead of trusting URL input.
+          const params = new URLSearchParams(window.location.search);
+          const requestedEquipmentId = params.get("equipmentId");
+          const requestedDate = params.get("date");
+          const requestedSlot = params.get("pickupSlot");
 
           const requestedEquipment = equipmentItems.find(
             (item) => item.id === requestedEquipmentId
@@ -346,13 +421,23 @@ export default function BorrowPage() {
 
           if (requestedEquipment) {
             setEquipmentId(requestedEquipment.id);
-            setReturnLocationId(
-              requestedEquipment.currentLocationId
-            );
+            setReturnLocationId(requestedEquipment.currentLocationId);
           } else if (requestedEquipmentId) {
             setError(
               "The selected equipment is no longer available. Please choose another item."
             );
+          }
+
+          const validRequestedDate = RESERVATION_DATES.find(
+            (item) => item.value === requestedDate
+          )?.value;
+          if (validRequestedDate) {
+            setDate(validRequestedDate);
+            setRentalDays(1);
+          }
+
+          if (requestedSlot === "morning" || requestedSlot === "evening") {
+            setPickupSlot(requestedSlot);
           }
         }
       } catch (cause) {
@@ -395,6 +480,7 @@ export default function BorrowPage() {
     );
 
     setQuantity(1);
+    setPickupSlot("morning");
     setTermsAccepted(false);
 
     setError("");
@@ -484,6 +570,16 @@ export default function BorrowPage() {
       return;
     }
 
+    if (!slotModelActive) {
+      setError("The Morning / Afternoon booking system is not active yet. Please complete the coordinated inventory migration.");
+      return;
+    }
+
+    if (stockInsufficient) {
+      setError(`Only ${availableNow} unit(s) are available for this rental period. Please choose a lower quantity or a different date.`);
+      return;
+    }
+
     if (!termsAccepted) {
       setError(
         "You must accept the Rental Terms & Conditions."
@@ -508,6 +604,8 @@ export default function BorrowPage() {
 
             rentalDays,
 
+            pickupSlot,
+
             quantity,
 
             pickupLocationId,
@@ -528,6 +626,7 @@ export default function BorrowPage() {
           `Total: ${formatMoney(
             result.totalPricePence
           )}. ` +
+          `Pickup: ${pickupSlot === "evening" ? "from 17:00" : "Morning"}. ` +
           "Return by 15:00 on " +
           formatDate(confirmedReturnDate) +
           "."
@@ -661,9 +760,23 @@ export default function BorrowPage() {
                       "Not reported"}
                   </p>
 
+                  <p className="mt-2 text-sm font-semibold text-emerald-900" role="status">
+                    {availabilityLoading
+                      ? "Checking available stock..."
+                      : availableNow !== null
+                        ? `Available for ${effectiveRentalDays} rental day(s) from ${formatDate(date)}, ${pickupSlot === "morning" ? "Morning" : "Afternoon (17:00)"}: ${availableNow} unit(s)`
+                        : "Date-specific stock information unavailable."}
+                  </p>
+                  {availabilityError && (
+                    <p className="mt-2 text-sm text-amber-800">{availabilityError}</p>
+                  )}
+                  {!slotModelActive && !availabilityLoading && !availabilityError && (
+                    <p className="mt-2 text-sm text-amber-800">
+                      The new time-slot booking system is not active yet. This form is staged for the coordinated migration.
+                    </p>
+                  )}
                   <p className="mt-2 text-xs text-emerald-700">
-                    Date-specific availability is
-                    checked securely when booking.
+                    Stock refreshes every 8 seconds. Final availability is validated securely when booking.
                   </p>
                 </section>
               )}
@@ -746,6 +859,25 @@ export default function BorrowPage() {
                 </div>
 
                 <div>
+                  <label htmlFor="pickupSlot" className="mb-2 block font-semibold">
+                    Pickup time
+                  </label>
+                  <select
+                    id="pickupSlot"
+                    value={pickupSlot}
+                    onChange={(event) => {
+                      setPickupSlot(event.target.value as PickupSlot);
+                      setError("");
+                      setSuccess("");
+                    }}
+                    className="w-full rounded-lg border border-slate-300 bg-white p-3"
+                  >
+                    <option value="morning">Morning — from 09:00</option>
+                    <option value="evening">Afternoon — from 17:00</option>
+                  </select>
+                </div>
+
+                <div>
                   <label
                     htmlFor="quantity"
                     className="mb-2 block font-semibold"
@@ -785,6 +917,39 @@ export default function BorrowPage() {
                   </div>
                 </div>
               </section>
+
+              {selectedEquipment && availableNow !== null && (
+                <div role="status" aria-live="polite" className={`rounded-xl border p-4 text-sm ${
+                  stockInsufficient
+                    ? "border-amber-300 bg-amber-50 text-amber-950"
+                    : "border-emerald-200 bg-emerald-50 text-emerald-900"
+                }`}>
+                  {stockInsufficient ? (
+                    <>
+                      <p className="font-semibold">Only {availableNow} unit(s) are available for the selected rental period. You requested {quantity}.</p>
+                      <p className="mt-2">
+                        {nextAvailableOption
+                          ? `${quantity} unit(s) may be available on ${formatDate(nextAvailableOption.date)} (${nextAvailableOption.slot === "evening" ? "from 17:00" : "Morning"}) for ${effectiveRentalDays} rental day(s), subject to final verification.`
+                          : `No available pickup slot from ${formatDate(date)} to 3 February 2027 currently has ${quantity} unit(s) for this rental duration. Try a smaller quantity or shorter rental.`}
+                      </p>
+                      {nextAvailableOption && (
+                        <button type="button" className="mt-3 rounded-lg bg-emerald-700 px-4 py-2 font-semibold text-white hover:bg-emerald-800"
+                          onClick={() => {
+                            setDate(nextAvailableOption.date);
+                            setPickupSlot(nextAvailableOption.slot);
+                            setRentalDays(effectiveRentalDays);
+                            setError("");
+                            setSuccess("");
+                          }}>
+                          Select {formatDate(nextAvailableOption.date)} — {nextAvailableOption.slot === "evening" ? "17:00" : "Morning"}
+                        </button>
+                      )}
+                    </>
+                  ) : (
+                    <p>{availableNow} unit(s) available for the selected period. Requested: {quantity}.</p>
+                  )}
+                </div>
+              )}
 
               {/* LOCATIONS */}
 
@@ -998,6 +1163,8 @@ export default function BorrowPage() {
                   !selectedEquipment ||
                   !pickupLocationId ||
                   !termsAccepted ||
+                  stockInsufficient ||
+                  !slotModelActive ||
                   quantity < 1 ||
                   quantity > MAX_QUANTITY ||
                   !Number.isInteger(quantity)
@@ -1010,9 +1177,7 @@ export default function BorrowPage() {
               </button>
 
               <p className="text-center text-xs text-slate-500">
-                Your reservation will be
-                confirmed only after secure
-                availability validation.
+                Your reservation will be confirmed only after secure availability validation.
               </p>
             </form>
           )}

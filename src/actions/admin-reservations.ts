@@ -1,6 +1,7 @@
 "use server";
 
 import { adminDb, getVerifiedUser } from "@/lib/firebase-admin";
+import type { PickupSlot } from "@/lib/availability-slots";
 
 // ======================================================
 // GREENSHARE — ADMIN RESERVATION READ ACTION
@@ -22,6 +23,7 @@ export interface AdminReservationItem {
   rentalEndDate: string;
   returnDeadline: string;
   rentalDays: number;
+  pickupSlot: PickupSlot;
   quantity: number;
   totalPricePence: number;
   status: string;
@@ -135,6 +137,8 @@ export async function getAdminReservations(
         rentalEndDate: stringValue(data.rentalEndDate, stringValue(data.date)),
         returnDeadline: stringValue(data.returnDeadline),
         rentalDays: integerValue(data.rentalDays),
+        // Records created before slot migration used the Morning pickup.
+        pickupSlot: data.pickupSlot === "evening" ? "evening" : "morning",
         quantity: integerValue(data.quantity),
         totalPricePence: integerValue(data.totalPricePence),
         status: stringValue(data.status, "unknown"),
