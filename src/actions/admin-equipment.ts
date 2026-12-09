@@ -11,6 +11,7 @@ const CATEGORIES = [
   "power_tools", "garden", "generators", "compressors",
   "batteries_chargers", "solar_energy",
 ] as const;
+const EQUIPMENT_TYPES = ["tool", "sustainability_equipment"] as const;
 const POWER_SOURCES = [
   "battery", "corded", "petrol", "diesel", "solar", "manual",
 ] as const;
@@ -25,6 +26,8 @@ export interface AdminEquipmentInput {
   brand: string;
   model: string;
   category: (typeof CATEGORIES)[number];
+  // Optional during transition: older forms and equipment do not yet store this.
+  equipmentType?: (typeof EQUIPMENT_TYPES)[number];
   subcategory: string;
   powerSource: (typeof POWER_SOURCES)[number];
   condition: (typeof CONDITIONS)[number];
@@ -68,6 +71,20 @@ function requireInteger(value: unknown, label: string, min: number, max: number)
   return value;
 }
 
+function assessmentEquipmentType(
+  type: unknown,
+  category: AdminEquipmentInput["category"]
+): (typeof EQUIPMENT_TYPES)[number] {
+  // Preserve the previous catalogue classification for legacy documents.
+  if (type === undefined || type === null || type === "") {
+    return category === "solar_energy" ? "sustainability_equipment" : "tool";
+  }
+  if (typeof type === "string" && (EQUIPMENT_TYPES as readonly string[]).includes(type)) {
+    return type as (typeof EQUIPMENT_TYPES)[number];
+  }
+  throw new Error("Invalid equipment type. Choose Tool or Sustainability Equipment.");
+}
+
 function validateInput(input: AdminEquipmentInput): AdminEquipmentInput {
   if (!input || typeof input !== "object") {
     throw new Error("Equipment details are required.");
@@ -84,6 +101,7 @@ function validateInput(input: AdminEquipmentInput): AdminEquipmentInput {
     brand: requireText(input.brand, "Brand", 100),
     model: requireText(input.model, "Model", 100),
     category: input.category,
+    equipmentType: assessmentEquipmentType(input.equipmentType, input.category),
     subcategory: requireText(input.subcategory, "Subcategory", 100, 1),
     powerSource: input.powerSource,
     condition: input.condition,
@@ -121,6 +139,10 @@ export async function getAdminEquipment(idToken: string): Promise<AdminEquipment
       brand: readString(data.brand),
       model: readString(data.model),
       category: data.category as AdminEquipmentInput["category"],
+      equipmentType: assessmentEquipmentType(
+        data.equipmentType,
+        data.category as AdminEquipmentInput["category"]
+      ),
       subcategory: readString(data.subcategory),
       powerSource: data.powerSource as AdminEquipmentInput["powerSource"],
       condition: data.condition as AdminEquipmentInput["condition"],

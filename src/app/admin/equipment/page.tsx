@@ -13,6 +13,7 @@ import {
   type AdminEquipmentRecord,
 } from "@/actions/admin-equipment";
 import { getAdminLibraries, type AdminLibrary } from "@/actions/admin-libraries";
+import { previewAdminStockTransfer, transferAdminStock, type TransferStockPreview } from "@/actions/transfer-stock";
 
 // GreenShare — Admin Equipment Management.
 // Community listings are read-only here and must use Equipment Approvals.
@@ -21,6 +22,15 @@ type FormValues = Omit<AdminEquipmentInput, "totalStock" | "dailyPricePence"> & 
   totalStock: string;
   dailyPrice: string;
 };
+
+const EQUIPMENT_TYPES: { value: NonNullable<AdminEquipmentInput["equipmentType"]>; label: string }[] = [
+  { value: "tool", label: "Tool" },
+  { value: "sustainability_equipment", label: "Sustainability Equipment" },
+];
+
+function equipmentTypeLabel(value: AdminEquipmentInput["equipmentType"]): string {
+  return value === "sustainability_equipment" ? "Sustainability Equipment" : "Tool";
+}
 
 const CATEGORIES: { value: AdminEquipmentInput["category"]; label: string }[] = [
   { value: "power_tools", label: "Power Tools" },
@@ -46,6 +56,7 @@ const EMPTY_FORM: FormValues = {
   brand: "",
   model: "",
   category: "power_tools",
+  equipmentType: "tool",
   subcategory: "",
   powerSource: "corded",
   condition: "A",
@@ -74,6 +85,7 @@ function toForm(item: AdminEquipmentRecord): FormValues {
     brand: item.brand,
     model: item.model,
     category: item.category,
+    equipmentType: item.equipmentType ?? (item.category === "solar_energy" ? "sustainability_equipment" : "tool"),
     subcategory: item.subcategory,
     powerSource: item.powerSource,
     condition: item.condition,
@@ -98,12 +110,16 @@ function parseForm(form: FormValues): AdminEquipmentInput {
       Math.abs(price * 100 - pricePence) > 0.000001) {
     throw new Error("Daily price must be between £0 and £500, with up to two decimal places.");
   }
+  if (!form.equipmentType || !EQUIPMENT_TYPES.some((item) => item.value === form.equipmentType)) {
+    throw new Error("Please select an equipment type.");
+  }
   return {
     name: form.name.trim(),
     description: form.description.trim(),
     brand: form.brand.trim(),
     model: form.model.trim(),
     category: form.category,
+    equipmentType: form.equipmentType,
     subcategory: form.subcategory.trim(),
     powerSource: form.powerSource,
     condition: form.condition,
@@ -132,6 +148,21 @@ export default function AdminEquipmentPage() {
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState<FormValues>(EMPTY_FORM);
+  const [transferItem, setTransferItem] = useState<AdminEquipmentRecord | null>(null);
+  const [transferPreview, setTransferPreview] = useState<TransferStockPreview | null>(null);
+  const [transferDestination, setTransferDestination] = useState("");
+  const [transferQuantity, setTransferQuantity] = useState("1");
+  const [transferLoading, setTransferLoading] = useState(false);
+  const [transferError, setTransferError] = useState("");
+
+  useEffect(() => {
+    if (!transferItem) return;
+    function escapeTransfer(event: KeyboardEvent) {
+      if (event.key === "Escape" && !busy && !transferLoading) setTransferItem(null);
+    }
+    window.addEventListener("keydown", escapeTransfer);
+    return () => window.removeEventListener("keydown", escapeTransfer);
+  }, [transferItem, busy, transferLoading]);
 
   useEffect(() => {
     if (!showForm) return;
@@ -176,6 +207,7 @@ export default function AdminEquipmentPage() {
       (showArchived || item.active) &&
       (ownershipFilter === "all" || item.ownership === ownershipFilter) &&
       [item.id, item.name, item.brand, item.model, item.category,
+        item.equipmentType ?? "",
         item.subcategory, item.currentLocationId,
         locationNames.get(item.currentLocationId) ?? ""]
         .some((value) => value.toLowerCase().includes(term))
@@ -223,6 +255,77 @@ export default function AdminEquipmentPage() {
 
   function setField<K extends keyof FormValues>(key: K, value: FormValues[K]) {
     setForm((previous) => ({ ...previous, [key]: value }));
+  }
+
+  async function openTransfer(item: AdminEquipmentRecord) {
+    if (busy || transferLoading || item.ownership !== "greenshare" ||
+        !item.active || item.approvalStatus !== "approved") return;
+    setTransferItem(item);
+    setTransferPreview(null);
+    setTransferQuantity("1");
+    setTransferDestination(libraries.find((point) => point.active && point.id !== item.currentLocationId)?.id ?? "");
+    setTransferError("");
+    setError("");
+    setSuccess("");
+    setTransferLoading(true);
+    try {
+      const user = auth.currentUser;
+      if (!user) throw new Error("Please sign in again.");
+      const preview = await previewAdminStockTransfer(await user.getIdToken(), item.id);
+      setTransferPreview(preview);
+      if (preview.maximumTransferable === 0) {
+        setTransferError("No units can be transferred: existing reservations use the full stock capacity.");
+      }
+    } catch (cause) {
+      setTransferError(message(cause));
+    } finally {
+      setTransferLoading(false);
+    }
+  }
+
+  async function submitTransfer(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy || transferLoading || !transferItem || !transferPreview) return;
+    const quantity = Number(transferQuantity);
+    if (!Number.isSafeInteger(quantity) || quantity < 1 ||
+        quantity > transferPreview.maximumTransferable) {
+      setTransferError(`Choose between 1 and ${transferPreview.maximumTransferable} transferable unit(s).`);
+      return;
+    }
+    if (!transferDestination || transferDestination === transferPreview.sourceLocationId ||
+        !libraries.some((point) => point.id === transferDestination && point.active)) {
+      setTransferError("Choose a different active collection point.");
+      return;
+    }
+    const destinationName = locationNames.get(transferDestination) ?? transferDestination;
+    const sourceName = locationNames.get(transferPreview.sourceLocationId) ?? transferPreview.sourceLocationId;
+    if (!window.confirm(`Transfer ${quantity} unit(s) of "${transferItem.name}" from ${sourceName} to ${destinationName}? This changes live inventory.`)) return;
+    setBusy(true);
+    setTransferError("");
+    setError("");
+    setSuccess("");
+    try {
+      const user = auth.currentUser;
+      if (!user) throw new Error("Please sign in again.");
+      const token = await user.getIdToken();
+      const result = await transferAdminStock(token, {
+        equipmentId: transferItem.id,
+        destinationLocationId: transferDestination,
+        quantity,
+      });
+      const [items, points] = await Promise.all([
+        getAdminEquipment(token), getAdminLibraries(token),
+      ]);
+      setEquipment(items);
+      setLibraries(points);
+      setTransferItem(null);
+      setTransferPreview(null);
+      setSuccess(`Transferred ${result.transferredQuantity} unit(s) of "${transferItem.name}" to ${destinationName}. ${result.remainingQuantity} unit(s) remain at the source${result.sourceArchived ? " (source record archived)" : ""}.`);
+    } catch (cause) {
+      setTransferError(message(cause));
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function save(event: FormEvent<HTMLFormElement>) {
@@ -302,7 +405,7 @@ export default function AdminEquipmentPage() {
   return (
     <main className="min-h-screen bg-slate-50 px-4 py-10 text-slate-900">
       <div className="mx-auto max-w-6xl">
-        <Link href="/my-account" className="text-sm font-semibold text-emerald-700 hover:underline">← Back to My Account</Link>
+        <Link href="/" className="text-sm font-semibold text-emerald-700 hover:underline">← Back to Dashboard</Link>
         <header className="mt-6 flex flex-wrap items-start justify-between gap-4">
           <div>
             <p className="text-sm font-semibold uppercase tracking-wider text-emerald-700">GreenShare Administration</p>
@@ -366,6 +469,7 @@ export default function AdminEquipmentPage() {
                       </span>
                     </div>
                     <dl className="mt-4 grid grid-cols-2 gap-x-4 gap-y-3 text-sm">
+                      <div><dt className="text-slate-500">Equipment type</dt><dd className="font-semibold">{equipmentTypeLabel(item.equipmentType)}</dd></div>
                       <div><dt className="text-slate-500">Ownership</dt><dd className="font-semibold capitalize">{item.ownership || "Unknown"}</dd></div>
                       <div><dt className="text-slate-500">Approval</dt><dd className="font-semibold">{item.approvalStatus.replaceAll("_", " ")}</dd></div>
                       <div><dt className="text-slate-500">Stock</dt><dd className="font-semibold">{item.totalStock}</dd></div>
@@ -377,6 +481,8 @@ export default function AdminEquipmentPage() {
                       <div className="mt-4 flex flex-wrap gap-2 border-t border-slate-100 pt-4">
                         <button type="button" disabled={busy} onClick={() => editEquipment(item)}
                           className="rounded-lg border border-emerald-700 px-4 py-2 text-sm font-semibold text-emerald-800 hover:bg-emerald-50 disabled:opacity-50">Edit</button>
+                        <button type="button" disabled={busy || transferLoading} onClick={() => void openTransfer(item)}
+                          className="rounded-lg border border-sky-200 px-4 py-2 text-sm font-semibold text-sky-800 hover:bg-sky-50 disabled:opacity-50">Transfer Stock</button>
                         <button type="button" disabled={busy} onClick={() => void archive(item)}
                           className="rounded-lg border border-red-200 px-4 py-2 text-sm font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50">Archive</button>
                       </div>
@@ -420,6 +526,23 @@ export default function AdminEquipmentPage() {
                 <div className="sm:col-span-2">
                   <label htmlFor="item-description" className={labelClass}>Description</label>
                   <textarea id="item-description" rows={3} maxLength={2000} value={form.description} onChange={(event) => setField("description", event.target.value)} className={inputClass}/>
+                </div>
+                <div className="sm:col-span-2">
+                  <label htmlFor="item-equipment-type" className={labelClass}>Equipment type *</label>
+                  <select
+                    id="item-equipment-type"
+                    required
+                    value={form.equipmentType ?? "tool"}
+                    onChange={(event) => setField("equipmentType", event.target.value as NonNullable<AdminEquipmentInput["equipmentType"]>)}
+                    className={inputClass}
+                  >
+                    {EQUIPMENT_TYPES.map((item) => (
+                      <option key={item.value} value={item.value}>{item.label}</option>
+                    ))}
+                  </select>
+                  <p className="mt-1 text-xs text-slate-500">
+                    Primary assessment classification. Choose the more specific category below.
+                  </p>
                 </div>
                 <div>
                   <label htmlFor="item-category" className={labelClass}>Category *</label>
@@ -472,13 +595,86 @@ export default function AdminEquipmentPage() {
                 </div>
               </div>
               <p className="mt-5 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
-                Stock reductions are checked against all existing reservations. Moving equipment to another location is blocked while active bookings exist.
+                Stock reductions are checked against all existing reservations. For partial transfers between locations, use Transfer Stock on the equipment card. Editing the collection point directly remains subject to existing reservation safeguards.
               </p>
               {error && <p role="alert" className="mt-4 rounded-lg bg-red-50 p-3 text-sm text-red-800">{error}</p>}
               <div className="sticky bottom-0 mt-5 flex justify-end gap-3 border-t border-slate-200 bg-white py-4">
                 <button type="button" disabled={busy} onClick={() => setShowForm(false)} className="rounded-lg border border-slate-300 px-4 py-2.5 font-semibold hover:bg-slate-50 disabled:opacity-50">Cancel</button>
                 <button type="submit" disabled={busy} className="rounded-lg bg-emerald-700 px-5 py-2.5 font-semibold text-white hover:bg-emerald-800 disabled:opacity-50">
                   {busy ? "Saving..." : editingId ? "Save Changes" : "Add Equipment"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {transferItem && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-3 sm:p-6" role="presentation">
+          <div role="dialog" aria-modal="true" aria-labelledby="stock-transfer-title"
+            className="flex max-h-[92vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
+            <div className="flex items-center justify-between gap-4 border-b border-slate-200 px-5 py-4 sm:px-7">
+              <h2 id="stock-transfer-title" className="text-xl font-bold">Transfer Stock</h2>
+              <button type="button" aria-label="Close transfer dialog" disabled={busy || transferLoading}
+                onClick={() => setTransferItem(null)}
+                className="rounded-lg px-3 py-1 text-xl text-slate-600 hover:bg-slate-100 disabled:opacity-50">×</button>
+            </div>
+            <form onSubmit={(event) => void submitTransfer(event)} className="overflow-y-auto px-5 py-5 sm:px-7">
+              <p className="text-lg font-semibold text-slate-900">{transferItem.name}</p>
+              <p className="mt-1 text-sm text-slate-600">
+                Source: {locationNames.get(transferItem.currentLocationId) ?? transferItem.currentLocationId}
+              </p>
+              {transferLoading ? (
+                <p className="mt-5 text-slate-600" role="status">Checking reserved stock and availability...</p>
+              ) : transferPreview ? (
+                <>
+                  <div className="mt-5 grid grid-cols-3 gap-2 text-center">
+                    <div className="rounded-xl bg-slate-100 p-3"><p className="text-xs text-slate-600">Total stock</p><p className="mt-1 text-2xl font-bold">{transferPreview.sourceQuantity}</p></div>
+                    <div className="rounded-xl bg-slate-100 p-3"><p className="text-xs text-slate-600">Peak reserved</p><p className="mt-1 text-2xl font-bold">{transferPreview.maximumReservedAtOnce}</p></div>
+                    <div className="rounded-xl bg-emerald-50 p-3"><p className="text-xs text-emerald-800">Transferable</p><p className="mt-1 text-2xl font-bold text-emerald-800">{transferPreview.maximumTransferable}</p></div>
+                  </div>
+                  <div className="mt-5">
+                    <label htmlFor="transfer-destination" className={labelClass}>Destination collection point *</label>
+                    <select id="transfer-destination" required value={transferDestination}
+                      onChange={(event) => setTransferDestination(event.target.value)} className={inputClass}>
+                      <option value="">Select destination</option>
+                      {libraries.filter((point) => point.active && point.id !== transferPreview.sourceLocationId).map((point) => (
+                        <option key={point.id} value={point.id}>{point.name}, {point.city}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="mt-4">
+                    <label htmlFor="transfer-quantity" className={labelClass}>Quantity to transfer *</label>
+                    <input id="transfer-quantity" required type="number" min={1}
+                      max={transferPreview.maximumTransferable} step={1} value={transferQuantity}
+                      onChange={(event) => setTransferQuantity(event.target.value)} className={inputClass}
+                      disabled={transferPreview.maximumTransferable === 0}/>
+                  </div>
+                  {Number.isSafeInteger(Number(transferQuantity)) &&
+                    Number(transferQuantity) >= 1 &&
+                    Number(transferQuantity) <= transferPreview.maximumTransferable && (
+                      <div className="mt-4 rounded-xl bg-slate-50 p-4 text-sm text-slate-700">
+                        <p className="font-semibold">Transfer preview</p>
+                        <p className="mt-2">Source after transfer: <strong>{transferPreview.sourceQuantity - Number(transferQuantity)} unit(s)</strong></p>
+                        <p className="mt-1">Destination receives: <strong>{transferQuantity} unit(s)</strong> as a separate inventory record</p>
+                        {Number(transferQuantity) === transferPreview.sourceQuantity &&
+                          <p className="mt-2 font-medium text-amber-800">The source equipment record will be archived.</p>}
+                      </div>
+                    )}
+                  <p className="mt-4 text-xs text-slate-600">
+                    The maximum is based on occupied Morning/Afternoon booking slots. The server checks
+                    stock again inside the transfer transaction. Community-owned equipment cannot be transferred here.
+                  </p>
+                </>
+              ) : null}
+              {transferError && <p role="alert" className="mt-4 rounded-lg bg-red-50 p-3 text-sm text-red-800">{transferError}</p>}
+              <div className="mt-6 flex justify-end gap-3 border-t border-slate-200 pt-4">
+                <button type="button" disabled={busy || transferLoading} onClick={() => setTransferItem(null)}
+                  className="rounded-lg border border-slate-300 px-4 py-2.5 font-semibold hover:bg-slate-50 disabled:opacity-50">Cancel</button>
+                <button type="submit" disabled={busy || transferLoading || !transferPreview ||
+                    transferPreview.maximumTransferable === 0 || !transferDestination}
+                  className="rounded-lg bg-emerald-700 px-5 py-2.5 font-semibold text-white hover:bg-emerald-800 disabled:opacity-50">
+                  {busy ? "Transferring..." : "Confirm Transfer"}
                 </button>
               </div>
             </form>

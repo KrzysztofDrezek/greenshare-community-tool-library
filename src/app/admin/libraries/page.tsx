@@ -267,7 +267,7 @@ export default function AdminLibrariesPage() {
   return (
     <main className="min-h-screen bg-slate-50 px-4 py-10 text-slate-900">
       <div className="mx-auto max-w-6xl space-y-7">
-        <Link href="/my-account" className="text-sm font-semibold text-emerald-700 hover:underline">← Back to My Account</Link>
+        <Link href="/" className="text-sm font-semibold text-emerald-700 hover:underline">← Back to Dashboard</Link>
         <header className="flex flex-wrap items-end justify-between gap-4">
           <div>
             <p className="text-sm font-semibold uppercase tracking-wide text-emerald-700">GreenShare administration</p>

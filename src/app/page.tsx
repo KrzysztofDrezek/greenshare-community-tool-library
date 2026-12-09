@@ -31,6 +31,18 @@ import {
 // ======================================================
 
 type CategoryFilter = EquipmentCategory | "all";
+type EquipmentTypeFilter = "all" | "tool" | "sustainability_equipment";
+
+// Use the optional assessment-level type when present. Older catalogue
+// records have only a detailed category, so map those consistently until
+// the admin form and stored records are migrated to explicit types.
+function getAssessmentEquipmentType(item: Equipment): Exclude<EquipmentTypeFilter, "all"> {
+  const explicitType = (item as Equipment & { equipmentType?: unknown }).equipmentType;
+  if (explicitType === "tool" || explicitType === "sustainability_equipment") {
+    return explicitType;
+  }
+  return item.category === "solar_energy" ? "sustainability_equipment" : "tool";
+}
 
 interface Promotion {
   title: string;
@@ -202,6 +214,11 @@ export default function HomePage() {
 
   const [selectedCategory, setSelectedCategory] =
     useState<CategoryFilter>("all");
+
+  const [selectedEquipmentType, setSelectedEquipmentType] =
+    useState<EquipmentTypeFilter>("all");
+
+  const [availableOnly, setAvailableOnly] = useState(false);
 
   const [search, setSearch] = useState("");
 
@@ -434,6 +451,16 @@ export default function HomePage() {
         selectedCategory === "all" ||
         item.category === selectedCategory;
 
+      const matchesEquipmentType =
+        selectedEquipmentType === "all" ||
+        getAssessmentEquipmentType(item) === selectedEquipmentType;
+
+      // Availability is computed by the authoritative API, not from totalStock.
+      // When availability cannot be verified, do not claim the item is free.
+      const slotCount = availability[item.id]?.[selectedDate]?.[selectedSlot];
+      const matchesAvailability = !availableOnly ||
+        (typeof slotCount === "number" && slotCount > 0);
+
       const matchesCity =
         selectedCity === ALL_CITIES ||
         matchingLocationIds.has(
@@ -448,17 +475,24 @@ export default function HomePage() {
       return (
         matchesSearch &&
         matchesCategory &&
+        matchesEquipmentType &&
         matchesCity &&
-        matchesLocation
+        matchesLocation &&
+        matchesAvailability
       );
     });
   }, [
     equipment,
     search,
     selectedCategory,
+    selectedEquipmentType,
     selectedCity,
     selectedLocation,
     availableLocations,
+    availableOnly,
+    availability,
+    selectedDate,
+    selectedSlot,
   ]);
 
   const selectedPromotion = promotions[activeSlide];
@@ -474,9 +508,125 @@ export default function HomePage() {
   function clearFilters() {
     setSearch("");
     setSelectedCategory("all");
+    setSelectedEquipmentType("all");
+    setAvailableOnly(false);
     setSelectedCity(ALL_CITIES);
     setSelectedLocation(ALL_LOCATIONS);
     setSelectedDate("2027-02-01");
+  }
+
+  // ====================================================
+  // ADMINISTRATOR LANDING PAGE
+  // ====================================================
+  // Keep all Hooks above this branch. The public catalogue remains
+  // unchanged for Workers and visitors.
+
+  if (!authLoading && isAuthenticated && profile?.role === "admin") {
+    const adminSections = [
+      {
+        title: "All Reservations",
+        description: "Review bookings across all Workers, edit eligible reservations and manage cancellations.",
+        href: "/admin/reservations",
+        icon: "📋",
+        action: "Manage reservations",
+      },
+      {
+        title: "Equipment & Inventory",
+        description: "Manage equipment, prices, stock, ownership and availability at collection points.",
+        href: "/admin/equipment",
+        icon: "🧰",
+        action: "Manage equipment",
+      },
+      {
+        title: "Collection Points",
+        description: "Maintain library locations, addresses and their active or archived status.",
+        href: "/admin/libraries",
+        icon: "📍",
+        action: "Manage locations",
+      },
+      {
+        title: "Equipment Approvals",
+        description: "Review community submissions, record inspections and manage approval decisions.",
+        href: "/admin/approvals",
+        icon: "✅",
+        action: "Review submissions",
+      },
+    ] as const;
+
+    return (
+      <div className="min-h-screen bg-stone-50 text-slate-800">
+        <header className="sticky top-0 z-50 border-b border-emerald-100 bg-white/95 shadow-sm backdrop-blur">
+          <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-5 py-4">
+            <Link href="/" className="flex items-center gap-2 text-2xl font-bold text-emerald-800">
+              <span aria-hidden="true">🌿</span>
+              GreenShare
+            </Link>
+            <span className="hidden text-sm font-semibold text-emerald-800 sm:inline">
+              Administration
+            </span>
+            <AuthNavigation />
+          </div>
+        </header>
+
+        <main className="mx-auto max-w-7xl px-5 py-10 sm:py-14">
+          <div className="mb-9 flex flex-wrap items-start justify-between gap-4">
+            <div>
+              <p className="text-sm font-semibold uppercase tracking-wider text-emerald-700">
+                Administrator workspace
+              </p>
+              <h1 className="mt-2 text-3xl font-bold text-emerald-950 sm:text-4xl">
+                Welcome back, {profile.username}
+              </h1>
+              <p className="mt-3 max-w-2xl text-slate-600">
+                Manage reservations, inventory and collection points from one place.
+              </p>
+            </div>
+            <Link
+              href="/my-account"
+              className="rounded-xl border border-emerald-200 bg-white px-4 py-3 text-sm font-semibold text-emerald-800 transition hover:bg-emerald-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600"
+            >
+              My account
+            </Link>
+          </div>
+
+          <section aria-labelledby="admin-actions-heading">
+            <h2 id="admin-actions-heading" className="mb-5 text-xl font-bold text-emerald-950">
+              Management overview
+            </h2>
+            <div className="grid gap-5 sm:grid-cols-2">
+              {adminSections.map((section) => (
+                <Link
+                  key={section.href}
+                  href={section.href}
+                  className="group flex h-full flex-col rounded-2xl border border-emerald-100 bg-white p-6 shadow-sm transition hover:-translate-y-0.5 hover:border-emerald-300 hover:shadow-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600"
+                >
+                  <div className="flex items-start gap-4">
+                    <span aria-hidden="true" className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-2xl">
+                      {section.icon}
+                    </span>
+                    <div>
+                      <h3 className="text-lg font-bold text-emerald-950">{section.title}</h3>
+                      <p className="mt-2 text-sm leading-relaxed text-slate-600">{section.description}</p>
+                    </div>
+                  </div>
+                  <span className="mt-6 inline-flex items-center gap-2 text-sm font-semibold text-emerald-800 group-hover:underline">
+                    {section.action}<span aria-hidden="true">→</span>
+                  </span>
+                </Link>
+              ))}
+            </div>
+          </section>
+
+          <section className="mt-10 rounded-2xl border border-slate-200 bg-white p-6" aria-labelledby="admin-info-heading">
+            <h2 id="admin-info-heading" className="font-bold text-slate-900">Working with GreenShare</h2>
+            <p className="mt-2 text-sm leading-relaxed text-slate-600">
+              This dashboard links to your existing management tools. Public equipment browsing and
+              borrowing are available to Worker accounts; administrator actions are protected on the server.
+            </p>
+          </section>
+        </main>
+      </div>
+    );
   }
 
   // ====================================================
@@ -887,6 +1037,34 @@ export default function HomePage() {
             </div>
           </div>
 
+          <div className="mt-4 flex flex-wrap items-end gap-4 rounded-xl border border-emerald-100 bg-emerald-50/60 p-4">
+            <div className="min-w-60 flex-1">
+              <label htmlFor="equipment-type-filter" className="mb-2 block text-sm font-semibold">
+                Equipment type (assessment)
+              </label>
+              <select
+                id="equipment-type-filter"
+                value={selectedEquipmentType}
+                onChange={(event) => setSelectedEquipmentType(event.target.value as EquipmentTypeFilter)}
+                className="w-full rounded-xl border border-slate-300 bg-white px-4 py-3"
+              >
+                <option value="all">All equipment types</option>
+                <option value="tool">Tool</option>
+                <option value="sustainability_equipment">Sustainability Equipment</option>
+              </select>
+            </div>
+            <label htmlFor="available-only-filter" className="flex cursor-pointer items-center gap-3 rounded-xl bg-white px-4 py-3 text-sm font-semibold">
+              <input
+                id="available-only-filter"
+                type="checkbox"
+                checked={availableOnly}
+                onChange={(event) => setAvailableOnly(event.target.checked)}
+                className="h-4 w-4 accent-emerald-700"
+              />
+              Available only for selected date and pickup time
+            </label>
+          </div>
+
           <p role="status" aria-live="polite" className="mt-3 text-sm text-slate-600">
             {availabilityLoading
               ? "Checking stock availability..."
@@ -1097,7 +1275,8 @@ export default function HomePage() {
                   </h3>
 
                   <p className="mt-2 text-slate-500">
-                    Try another category, city or search term.
+                    Try another equipment type, category, location, date or pickup time.
+                    If available-only filtering is enabled, there may be no stock for this slot.
                   </p>
 
                   <button
