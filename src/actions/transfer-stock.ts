@@ -9,8 +9,8 @@ import {
 } from "@/lib/slot-inventory-server";
 
 // ADMIN ONLY — GreenShare-owned equipment stock transfers.
-// A transferred quantity becomes a separate equipment record at the target
-// collection point, so reservations continue to reference their original item.
+// Matching destination stock is increased; otherwise a new equipment record
+// is created. Source reservations remain attached to their original item.
 // No reservation, availability counter or historical equipment document is deleted.
 
 const INVENTORY_DATES = [
@@ -36,6 +36,7 @@ export interface TransferStockResult {
   transferredQuantity: number;
   remainingQuantity: number;
   sourceArchived: boolean;
+  destinationMerged: boolean;
 }
 
 export interface TransferStockPreview {
@@ -44,6 +45,18 @@ export interface TransferStockPreview {
   sourceQuantity: number;
   maximumReservedAtOnce: number;
   maximumTransferable: number;
+}
+
+// Only identical GreenShare products with the same rental conditions can share
+// one stock record. Never merge by name alone.
+const MATCH_FIELDS = [
+  "name", "brand", "model", "category", "equipmentType", "subcategory",
+  "powerSource", "condition", "batteryPlatform", "batteryIncluded",
+  "dailyPricePence",
+] as const;
+
+function sameProduct(a: Record<string, unknown>, b: Record<string, unknown>): boolean {
+  return MATCH_FIELDS.every((key) => (a[key] ?? null) === (b[key] ?? null));
 }
 
 function requireQuantity(value: unknown): number {
@@ -130,7 +143,8 @@ export async function previewAdminStockTransfer(
 /**
  * Transfers all or some unreserved units, with serializable inventory checks.
  * Source equipment is archived only if its entire stock is transferred.
- * The new destination record is GreenShare-owned and immediately bookable.
+ * The destination inventory is merged with a matching active product if
+ * possible; otherwise a separate bookable product record is created.
  */
 export async function transferAdminStock(
   idToken: string,
@@ -149,6 +163,8 @@ export async function transferAdminStock(
   const equipmentRef = adminDb.collection("equipment").doc(equipmentId);
   const destinationRef = adminDb.collection("libraries").doc(destinationLocationId);
   const createdEquipmentRef = adminDb.collection("equipment").doc();
+  const targetInventoryQuery = adminDb.collection("equipment")
+    .where("currentLocationId", "==", destinationLocationId);
   const transferRef = adminDb.collection("inventoryTransfers").doc();
 
   return adminDb.runTransaction(async (tx) => {
@@ -162,10 +178,11 @@ export async function transferAdminStock(
     }
 
     const sourceLocationRef = adminDb.collection("libraries").doc(sourceLocationId);
-    const [sourceLocation, destinationLocation, slots] = await Promise.all([
+    const [sourceLocation, destinationLocation, slots, targetInventory] = await Promise.all([
       tx.get(sourceLocationRef),
       tx.get(destinationRef),
       readSlotCounts(tx, equipmentId, INVENTORY_DATES),
+      tx.get(targetInventoryQuery),
     ]);
     if (!sourceLocation.exists || sourceLocation.data()?.active !== true) {
       throw new Error("The source collection point is inactive or missing.");
@@ -194,6 +211,26 @@ export async function transferAdminStock(
     const remainingQuantity = stock - quantity;
     const sourceArchived = remainingQuantity === 0;
 
+    const matches = targetInventory.docs.filter((doc) => {
+      const item = doc.data();
+      return doc.id !== equipmentId && item.active === true &&
+        item.approvalStatus === "approved" && item.ownership === "greenshare" &&
+        (item.currentLocationId ?? item.libraryId) === destinationLocationId &&
+        sameProduct(source!, item);
+    });
+    // If multiple identical rows exist from earlier transfers, use one stable
+    // record as the destination. Do not silently rewrite their reservations.
+    matches.sort((a, b) => a.id.localeCompare(b.id));
+    const existingTarget = matches[0];
+    const targetStock = existingTarget?.data().totalStock;
+    if (existingTarget &&
+        (typeof targetStock !== "number" || !Number.isSafeInteger(targetStock) ||
+         targetStock < 1 || targetStock + quantity > 50)) {
+      throw new Error("Destination stock would exceed the 50-unit inventory limit.");
+    }
+    const destinationEquipmentId = existingTarget?.id ?? createdEquipmentRef.id;
+    const destinationMerged = Boolean(existingTarget);
+
     // Copy product information only. Never copy the old document's identity,
     // location, reservation counters, moderation workflow or audit timestamps.
     // Undefined legacy optional fields are normal and are omitted safely.
@@ -208,23 +245,31 @@ export async function transferAdminStock(
       if (product[key] !== undefined) productFields[key] = product[key];
     }
 
-    tx.create(createdEquipmentRef, {
-      ...productFields,
-      id: createdEquipmentRef.id,
-      currentLocationId: destinationLocationId,
-      libraryId: destinationLocationId,
-      totalStock: quantity,
-      ownership: "greenshare",
-      ownerId: null,
-      approvalStatus: "approved",
-      active: true,
-      transferredFromEquipmentId: equipmentId,
-      transferredByTransferId: transferRef.id,
-      createdBy: adminUid,
-      updatedBy: adminUid,
-      createdAt: FieldValue.serverTimestamp(),
-      updatedAt: FieldValue.serverTimestamp(),
-    });
+    if (existingTarget) {
+      tx.update(existingTarget.ref, {
+        totalStock: (targetStock as number) + quantity,
+        updatedBy: adminUid,
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+    } else {
+      tx.create(createdEquipmentRef, {
+        ...productFields,
+        id: createdEquipmentRef.id,
+        currentLocationId: destinationLocationId,
+        libraryId: destinationLocationId,
+        totalStock: quantity,
+        ownership: "greenshare",
+        ownerId: null,
+        approvalStatus: "approved",
+        active: true,
+        transferredFromEquipmentId: equipmentId,
+        transferredByTransferId: transferRef.id,
+        createdBy: adminUid,
+        updatedBy: adminUid,
+        createdAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+    }
 
     tx.update(equipmentRef, {
       totalStock: remainingQuantity,
@@ -240,13 +285,16 @@ export async function transferAdminStock(
 
     tx.create(transferRef, {
       sourceEquipmentId: equipmentId,
-      destinationEquipmentId: createdEquipmentRef.id,
+      destinationEquipmentId,
+      destinationMerged,
       sourceLocationId,
       destinationLocationId,
       quantity,
       sourceStockBefore: stock,
       sourceStockAfter: remainingQuantity,
       sourceArchived,
+      destinationStockBefore: destinationMerged ? targetStock : 0,
+      destinationStockAfter: destinationMerged ? (targetStock as number) + quantity : quantity,
       actorUid: adminUid,
       createdAt: FieldValue.serverTimestamp(),
     });
@@ -255,7 +303,8 @@ export async function transferAdminStock(
       success: true as const,
       transferId: transferRef.id,
       sourceEquipmentId: equipmentId,
-      destinationEquipmentId: createdEquipmentRef.id,
+      destinationEquipmentId,
+      destinationMerged,
       sourceLocationId,
       destinationLocationId,
       transferredQuantity: quantity,

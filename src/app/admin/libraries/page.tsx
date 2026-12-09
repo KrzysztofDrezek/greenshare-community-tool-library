@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
+import "leaflet/dist/leaflet.css";
 import { auth } from "@/lib/firebase";
 import { useAuth } from "@/lib/auth-context";
 import {
@@ -15,6 +16,13 @@ import {
 
 // GreenShare — administrative collection point management.
 // All writes require explicit confirmation and server-side admin checks.
+
+type SearchResult = {
+  lat: string;
+  lon: string;
+  display_name: string;
+  address?: Record<string, string | undefined>;
+};
 
 type FormValues = {
   name: string;
@@ -86,6 +94,210 @@ export default function AdminLibrariesPage() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState<FormValues>(EMPTY_FORM);
+  const [addressQuery, setAddressQuery] = useState("");
+  const [searchingAddress, setSearchingAddress] = useState(false);
+  const [addressError, setAddressError] = useState("");
+  const [postcodeLookupStatus, setPostcodeLookupStatus] = useState("");
+  const [lastAddressResult, setLastAddressResult] = useState("");
+  const mapElementRef = useRef<HTMLDivElement | null>(null);
+  const mapRef = useRef<import("leaflet").Map | null>(null);
+  const markerRef = useRef<import("leaflet").Marker | null>(null);
+  const lastSearchAtRef = useRef(0);
+  const addressCacheRef = useRef<Map<string, SearchResult>>(new Map());
+  const reverseCacheRef = useRef<Map<string, string>>(new Map());
+  const reverseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reverseAbortRef = useRef<AbortController | null>(null);
+  const reverseRequestRef = useRef(0);
+  const lastReverseAtRef = useRef(0);
+
+  // Instantiate Leaflet only when the modal is mounted. No React map wrapper.
+  useEffect(() => {
+    if (!showForm || !mapElementRef.current) return;
+    let cancelled = false;
+    let localMap: import("leaflet").Map | null = null;
+
+    void import("leaflet").then((L) => {
+      if (cancelled || !mapElementRef.current) return;
+      const hasCoordinates = form.latitude.trim() !== "" && form.longitude.trim() !== "" &&
+        Number.isFinite(Number(form.latitude)) && Number.isFinite(Number(form.longitude));
+      const initial: [number, number] = hasCoordinates
+        ? [Number(form.latitude), Number(form.longitude)]
+        : [53.65, -1.85];
+      localMap = L.map(mapElementRef.current, { scrollWheelZoom: true, wheelDebounceTime: 80, wheelPxPerZoomLevel: 90 }).setView(initial, hasCoordinates ? 14 : 7);
+      mapRef.current = localMap;
+      L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a>',
+        maxZoom: 19,
+      }).addTo(localMap);
+      const pinIcon = L.divIcon({
+        className: "",
+        html: '<div style="width:20px;height:20px;border-radius:50% 50% 50% 0;transform:rotate(-45deg);background:#047857;border:3px solid white;box-shadow:0 2px 7px #33415580"></div>',
+        iconSize: [26, 26],
+        iconAnchor: [12, 25],
+      });
+      const marker = L.marker(initial, { icon: pinIcon, draggable: true, keyboard: true });
+      markerRef.current = marker;
+      if (hasCoordinates) marker.addTo(localMap);
+      const select = (latitude: number, longitude: number) => {
+        // The previous postcode must not survive a move to a different location.
+        setForm((previous) => ({
+          ...previous,
+          latitude: latitude.toFixed(6),
+          longitude: longitude.toFixed(6),
+          postcode: "",
+        }));
+        setLastAddressResult("");
+        setPostcodeLookupStatus("Looking up postcode for selected pin...");
+        reverseRequestRef.current += 1;
+        const requestId = reverseRequestRef.current;
+        if (reverseTimerRef.current) clearTimeout(reverseTimerRef.current);
+        reverseAbortRef.current?.abort();
+        // Limit reverse-geocoding calls: one request at a time, at least 1.2s apart.
+        const delay = Math.max(700, 1200 - (Date.now() - lastReverseAtRef.current));
+        reverseTimerRef.current = setTimeout(() => {
+          const key = `${latitude.toFixed(4)},${longitude.toFixed(4)}`;
+          const cached = reverseCacheRef.current.get(key);
+          if (cached !== undefined) {
+            setForm((previous) => ({ ...previous, postcode: cached }));
+            setPostcodeLookupStatus(cached ? `Postcode: ${cached}` : "No postcode found here. Enter it manually.");
+            return;
+          }
+          const controller = new AbortController();
+          reverseAbortRef.current = controller;
+          lastReverseAtRef.current = Date.now();
+          const url = new URL("https://nominatim.openstreetmap.org/reverse");
+          url.searchParams.set("lat", String(latitude));
+          url.searchParams.set("lon", String(longitude));
+          url.searchParams.set("format", "jsonv2");
+          url.searchParams.set("addressdetails", "1");
+          url.searchParams.set("zoom", "18");
+          void fetch(url, {
+            headers: { Accept: "application/json" },
+            referrerPolicy: "strict-origin-when-cross-origin",
+            signal: controller.signal,
+          }).then(async (response) => {
+            if (!response.ok) throw new Error(`Reverse lookup unavailable (${response.status}).`);
+            const result: unknown = await response.json();
+            if (!result || typeof result !== "object" || !("address" in result)) return "";
+            const address = (result as { address?: { postcode?: unknown; country_code?: unknown } }).address;
+            if (address?.country_code !== "gb") return "";
+            return typeof address?.postcode === "string" ? address.postcode.toUpperCase() : "";
+          }).then((postcode) => {
+            if (requestId !== reverseRequestRef.current || controller.signal.aborted) return;
+            reverseCacheRef.current.set(key, postcode);
+            setForm((previous) => ({ ...previous, postcode }));
+            setPostcodeLookupStatus(postcode ? `Postcode: ${postcode}` : "No postcode found here. Enter it manually.");
+          }).catch((cause: unknown) => {
+            if (controller.signal.aborted || requestId !== reverseRequestRef.current) return;
+            setPostcodeLookupStatus(`Postcode lookup failed: ${getMessage(cause)} Enter it manually.`);
+          });
+        }, delay);
+      };
+      localMap.on("click", (event: import("leaflet").LeafletMouseEvent) => {
+        marker.setLatLng(event.latlng).addTo(localMap!);
+        select(event.latlng.lat, event.latlng.lng);
+      });
+      marker.on("dragend", () => {
+        const point = marker.getLatLng();
+        select(point.lat, point.lng);
+      });
+      window.requestAnimationFrame(() => localMap?.invalidateSize());
+    }).catch(() => {
+      if (!cancelled) setAddressError("The map could not be loaded. You can still enter coordinates manually.");
+    });
+    return () => {
+      cancelled = true;
+      reverseRequestRef.current += 1;
+      if (reverseTimerRef.current) clearTimeout(reverseTimerRef.current);
+      reverseAbortRef.current?.abort();
+      mapRef.current = null;
+      markerRef.current = null;
+      localMap?.remove();
+    };
+    // Initial coordinates are read at opening; later changes sync through the effect below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showForm]);
+
+  // Keep the map marker in sync when coordinates are edited manually or searched.
+  useEffect(() => {
+    const latitude = Number(form.latitude);
+    const longitude = Number(form.longitude);
+    if (!form.latitude.trim() || !form.longitude.trim() ||
+      !Number.isFinite(latitude) || !Number.isFinite(longitude) ||
+      Math.abs(latitude) > 90 || Math.abs(longitude) > 180) return;
+    const map = mapRef.current;
+    const marker = markerRef.current;
+    if (map && marker) {
+      marker.setLatLng([latitude, longitude]).addTo(map);
+    }
+  }, [form.latitude, form.longitude]);
+
+  async function findAddress() {
+    const value = addressQuery.trim();
+    if (value.length < 3 || searchingAddress) {
+      if (value.length < 3) setAddressError("Enter at least 3 characters of an address or postcode.");
+      return;
+    }
+    setAddressError("");
+    setLastAddressResult("");
+    const key = value.toLowerCase();
+    try {
+      setSearchingAddress(true);
+      let result = addressCacheRef.current.get(key);
+      if (!result) {
+        // Explicit search only: no autocomplete or bulk queries.
+        if (Date.now() - lastSearchAtRef.current < 1500) {
+          throw new Error("Please wait a moment before searching again.");
+        }
+        lastSearchAtRef.current = Date.now();
+        const url = new URL("https://nominatim.openstreetmap.org/search");
+        url.searchParams.set("q", value);
+        url.searchParams.set("format", "jsonv2");
+        url.searchParams.set("addressdetails", "1");
+        url.searchParams.set("countrycodes", "gb");
+        url.searchParams.set("limit", "1");
+        const response = await fetch(url, {
+          headers: { Accept: "application/json" },
+          referrerPolicy: "strict-origin-when-cross-origin",
+          signal: AbortSignal.timeout(10000),
+        });
+        if (!response.ok) throw new Error(`Address search unavailable (${response.status}). Try setting the pin manually.`);
+        const data: unknown = await response.json();
+        if (!Array.isArray(data) || data.length === 0) throw new Error("No UK address matched. Try a full postcode or select a point on the map.");
+        result = data[0] as SearchResult;
+        addressCacheRef.current.set(key, result);
+      }
+      const latitude = Number(result.lat);
+      const longitude = Number(result.lon);
+      if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) {
+        throw new Error("The address search returned invalid coordinates.");
+      }
+      reverseRequestRef.current += 1;
+      if (reverseTimerRef.current) clearTimeout(reverseTimerRef.current);
+      reverseAbortRef.current?.abort();
+      setPostcodeLookupStatus("");
+      setForm((previous) => ({
+        ...previous,
+        latitude: latitude.toFixed(6),
+        longitude: longitude.toFixed(6),
+        city: previous.city || result.address?.city || result.address?.town || result.address?.village || "",
+        postcode: (result.address?.postcode || "").toUpperCase(),
+        address: previous.address || [result.address?.road, result.address?.house_number].filter(Boolean).join(" ") || "",
+      }));
+      const map = mapRef.current;
+      const marker = markerRef.current;
+      if (map && marker) {
+        marker.setLatLng([latitude, longitude]).addTo(map);
+        map.setView([latitude, longitude], 16);
+      }
+      setLastAddressResult(result.display_name);
+    } catch (cause) {
+      setAddressError(getMessage(cause));
+    } finally {
+      setSearchingAddress(false);
+    }
+  }
+
 
   // Close the dialog with Escape. Keep it open while a write is in progress.
   useEffect(() => {
@@ -157,6 +369,10 @@ export default function AdminLibrariesPage() {
   function beginCreate() {
     setEditingId(null);
     setForm({ ...EMPTY_FORM });
+    setAddressQuery("");
+    setAddressError("");
+    setLastAddressResult("");
+    setPostcodeLookupStatus("");
     setError("");
     setSuccess("");
     setShowForm(true);
@@ -166,12 +382,23 @@ export default function AdminLibrariesPage() {
     if (!point.active) return;
     setEditingId(point.id);
     setForm(asForm(point));
+    setAddressQuery([point.address, point.postcode, point.city].filter(Boolean).join(", "));
+    setAddressError("");
+    setLastAddressResult("");
+    setPostcodeLookupStatus("");
     setError("");
     setSuccess("");
     setShowForm(true);
   }
 
   function updateField(key: keyof FormValues, value: string) {
+    if (key === "postcode") {
+      // Manual postcode corrections take priority over an in-flight reverse lookup.
+      reverseRequestRef.current += 1;
+      if (reverseTimerRef.current) clearTimeout(reverseTimerRef.current);
+      reverseAbortRef.current?.abort();
+      setPostcodeLookupStatus("");
+    }
     setForm((previous) => ({ ...previous, [key]: value }));
   }
 
@@ -289,7 +516,7 @@ export default function AdminLibrariesPage() {
               role="dialog"
               aria-modal="true"
               aria-labelledby="collection-point-dialog-title"
-              className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-emerald-100 bg-white p-5 shadow-2xl sm:p-7"
+              className="max-h-[90vh] w-full max-w-3xl overflow-y-auto rounded-2xl border border-emerald-100 bg-white p-5 shadow-2xl sm:p-7"
             >
             <div className="mb-5 flex items-center justify-between gap-3">
               <h2 id="collection-point-dialog-title" className="text-xl font-bold">{editingId ? "Edit Collection Point" : "New Collection Point"}</h2>
@@ -308,6 +535,39 @@ export default function AdminLibrariesPage() {
                   <input required minLength={2} maxLength={maxLength} value={form[field]} onChange={(event) => updateField(field, event.target.value)} className="mt-2 block w-full rounded-lg border border-slate-300 p-3 font-normal outline-emerald-600" />
                 </label>
               ))}
+              <div className="space-y-3 sm:col-span-2">
+                <label htmlFor="admin-point-address-lookup" className="block text-sm font-semibold text-slate-700">
+                  Find a UK address or postcode
+                </label>
+                <div className="flex flex-col gap-2 sm:flex-row">
+                  <input
+                    id="admin-point-address-lookup"
+                    type="search"
+                    value={addressQuery}
+                    onChange={(event) => setAddressQuery(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        void findAddress();
+                      }
+                    }}
+                    placeholder="e.g. LS1 4DY or Leeds Town Hall"
+                    className="min-w-0 flex-1 rounded-lg border border-slate-300 p-3 font-normal outline-emerald-600"
+                  />
+                  <button type="button" onClick={() => void findAddress()} disabled={searchingAddress || busy}
+                    className="rounded-lg border border-emerald-700 px-5 py-3 text-sm font-semibold text-emerald-800 disabled:opacity-50">
+                    {searchingAddress ? "Searching..." : "Find address"}
+                  </button>
+                </div>
+                {addressError && <p role="alert" className="text-sm text-red-700">{addressError}</p>}
+                {lastAddressResult && <p role="status" className="text-xs text-emerald-800">Found: {lastAddressResult}. Move the pin if needed.</p>}
+                {postcodeLookupStatus && <p role="status" className="text-xs text-emerald-800">{postcodeLookupStatus}</p>}
+                <div ref={mapElementRef} aria-label="Collection point location picker map" className="h-64 w-full overflow-hidden rounded-xl border border-slate-200 bg-slate-100 sm:h-72" />
+                <p className="text-xs text-slate-500">
+                  Click the map or drag the green pin to set the location and look up its postcode. Scroll over the map to zoom in or out. Use the address search to centre the map.
+                  Map data © OpenStreetMap contributors. Address lookup © OpenStreetMap contributors (Nominatim).
+                </p>
+              </div>
               <label className="block text-sm font-semibold text-slate-700">
                 Latitude
                 <input required type="number" step="any" min={-90} max={90} value={form.latitude} onChange={(event) => updateField("latitude", event.target.value)} className="mt-2 block w-full rounded-lg border border-slate-300 p-3 font-normal outline-emerald-600" />

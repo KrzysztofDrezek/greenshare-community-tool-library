@@ -36,10 +36,6 @@ interface RouteResult {
 }
 interface Coordinates { latitude: number; longitude: number }
 
-type PickupSlot = "morning" | "evening";
-const BOOKING_DATES = ["2027-02-01", "2027-02-02", "2027-02-03"] as const;
-type SlotAvailability = Record<string, Record<string, { morning: number; evening: number }>>;
-
 interface MapEquipment {
   id: string;
   name: string;
@@ -58,91 +54,218 @@ function formatGBP(pence: number): string {
   }).format(pence / 100);
 }
 
+type PickupAvailability = { morning: number; afternoon: number };
+type ItemAvailability = Record<string, PickupAvailability>;
+type MapAvailability = Record<string, ItemAvailability>;
+
+const ASSESSMENT_DATES = ["2027-02-01", "2027-02-02", "2027-02-03"] as const;
+
+function parseMapAvailability(payload: unknown): MapAvailability {
+  if (!payload || typeof payload !== "object" || !("availability" in payload)) {
+    throw new Error("Map availability response is missing.");
+  }
+  const response = payload as { dates?: unknown; availability?: unknown };
+  const responseDates = response.dates;
+  if (!Array.isArray(responseDates) ||
+      ASSESSMENT_DATES.some((date) => !responseDates.includes(date)) ||
+      !response.availability || typeof response.availability !== "object" ||
+      Array.isArray(response.availability)) {
+    throw new Error("Map availability response has an unexpected format.");
+  }
+  const results: MapAvailability = {};
+  for (const [equipmentId, unknownDates] of Object.entries(response.availability)) {
+    if (!unknownDates || typeof unknownDates !== "object" || Array.isArray(unknownDates)) {
+      throw new Error("Invalid equipment availability record.");
+    }
+    const records = unknownDates as Record<string, unknown>;
+    const slots: ItemAvailability = {};
+    for (const date of ASSESSMENT_DATES) {
+      const raw = records[date];
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+        throw new Error("Incomplete equipment availability for " + date + ".");
+      }
+      const slot = raw as Record<string, unknown>;
+      if (typeof slot.morning !== "number" || !Number.isSafeInteger(slot.morning) || slot.morning < 0 ||
+          typeof slot.afternoon !== "number" || !Number.isSafeInteger(slot.afternoon) || slot.afternoon < 0) {
+        throw new Error("Invalid pickup slot quantity.");
+      }
+      slots[date] = { morning: slot.morning, afternoon: slot.afternoon };
+    }
+    results[equipmentId] = slots;
+  }
+  return results;
+}
+
+function popupText(value: string, weight = "normal"): HTMLParagraphElement {
+  const element = document.createElement("p");
+  element.textContent = value;
+  element.style.margin = "5px 0";
+  element.style.fontWeight = weight;
+  return element;
+}
+
 function buildPopup(
   library: MapLibrary,
   equipment: MapEquipment[],
-  date: string,
-  slot: PickupSlot,
-  availability: SlotAvailability | null,
+  availability: MapAvailability | null,
   availabilityError: string,
+  compact = false,
 ): HTMLDivElement {
   const wrapper = document.createElement("div");
-  wrapper.style.minWidth = "210px";
-  wrapper.style.maxWidth = "290px";
+  wrapper.style.minWidth = "250px";
+  wrapper.style.maxWidth = "340px";
+  wrapper.style.fontFamily = "inherit";
 
   const title = document.createElement("strong");
   title.textContent = library.name;
   title.style.fontSize = "15px";
   wrapper.append(title);
+  wrapper.append(popupText([library.address, library.city, library.postcode]
+    .filter(Boolean).join(", ")));
 
-  const address = document.createElement("p");
-  address.textContent = [library.address, library.city, library.postcode]
-    .filter(Boolean)
-    .join(", ");
-  address.style.margin = "7px 0";
-  wrapper.append(address);
-
-  const summary = document.createElement("p");
-  summary.textContent = `${equipment.length} approved equipment listing${equipment.length === 1 ? "" : "s"}`;
-  summary.style.fontWeight = "600";
-  summary.style.margin = "0 0 8px";
+  const summary = popupText(
+    `${equipment.length} approved equipment listing${equipment.length === 1 ? "" : "s"}`,
+    "600",
+  );
   wrapper.append(summary);
 
-  const selection = document.createElement("p");
-  selection.textContent = `Selected date: ${date.split("-").reverse().join("/")} · ${slot === "morning" ? "Morning (09:00)" : "Afternoon (17:00)"}`;
-  selection.style.margin = "3px 0 8px";
-  selection.style.fontSize = "12px";
-  wrapper.append(selection);
-
   if (equipment.length === 0) {
-    const empty = document.createElement("p");
-    empty.textContent = "No approved equipment currently listed here.";
-    wrapper.append(empty);
+    wrapper.append(popupText("No approved equipment currently listed here."));
     return wrapper;
   }
 
-  const list = document.createElement("ul");
-  list.style.padding = "0";
-  list.style.margin = "0";
-  list.style.listStyle = "none";
-  list.style.maxHeight = "190px";
+  const list = document.createElement("div");
+  // Keep the popup shorter than the mini map; longer lists scroll independently.
+  list.style.maxHeight = compact ? "118px" : "min(320px, 48vh)";
   list.style.overflowY = "auto";
+  list.style.overscrollBehavior = "contain";
+  list.style.paddingRight = "4px";
+  list.setAttribute("aria-label", "Equipment at this collection point");
+  list.tabIndex = 0;
+  // Wheel scrolling over the listing must scroll the list, not zoom the map.
+  list.addEventListener("wheel", (event) => event.stopPropagation(), { passive: true });
+  list.style.display = "grid";
+  list.style.gap = "5px";
+
+  const details = document.createElement("div");
+  details.style.display = "none";
+  details.style.maxHeight = compact ? "145px" : "min(360px, 52vh)";
+  details.style.overflowY = "auto";
+  details.style.overscrollBehavior = "contain";
+  details.style.paddingRight = "4px";
+  details.tabIndex = 0;
+  details.addEventListener("wheel", (event) => event.stopPropagation(), { passive: true });
+
+  const backButton = document.createElement("button");
+  backButton.type = "button";
+  backButton.textContent = "← Back to equipment";
+  backButton.style.color = "#047857";
+  backButton.style.fontWeight = "700";
+  backButton.style.marginBottom = "8px";
+  backButton.addEventListener("click", () => {
+    details.style.display = "none";
+    list.style.display = "grid";
+    backButton.style.display = "none";
+    summary.style.display = "block";
+    wrapper.dispatchEvent(new CustomEvent("greenshare-popup-resize", { bubbles: true }));
+  });
+  backButton.style.display = "none";
+  wrapper.append(backButton, list, details);
+
+  function showDetails(item: MapEquipment) {
+    details.replaceChildren();
+    const heading = document.createElement("strong");
+    heading.textContent = item.name;
+    heading.style.fontSize = "14px";
+    details.append(heading, popupText(`${formatGBP(item.dailyPricePence)} / day`));
+    details.append(popupText("Maximum units for a new one-day rental, by pickup slot."));
+
+    const slots = availability?.[item.id];
+    if (availabilityError || !availability || !slots) {
+      const message = popupText(availabilityError ||
+        "Verified availability is not available for this item. Please check the booking page.");
+      message.style.color = "#b91c1c";
+      details.append(message);
+    } else {
+      const table = document.createElement("table");
+      table.style.width = "100%";
+      table.style.borderCollapse = "collapse";
+      table.style.margin = "8px 0";
+      const header = document.createElement("tr");
+      for (const label of ["Date", "Morning 09:00", "Afternoon 17:00"]) {
+        const th = document.createElement("th");
+        th.textContent = label;
+        th.style.fontSize = "11px";
+        th.style.padding = "7px 4px";
+        th.style.textAlign = "left";
+        th.style.borderBottom = "1px solid #cbd5e1";
+        header.append(th);
+      }
+      table.append(header);
+      const dateLabels: Record<string, string> = {
+        "2027-02-01": "1 Feb", "2027-02-02": "2 Feb", "2027-02-03": "3 Feb",
+      };
+      for (const date of ASSESSMENT_DATES) {
+        const row = document.createElement("tr");
+        for (const value of [dateLabels[date], slots[date].morning, slots[date].afternoon]) {
+          const cell = document.createElement("td");
+          cell.style.padding = "8px 4px";
+          cell.style.fontSize = "12px";
+          cell.style.borderBottom = "1px solid #e2e8f0";
+          if (typeof value === "number") {
+            cell.textContent = value === 0 ? "Unavailable" : `${value} available`;
+            cell.style.color = value === 0 ? "#b91c1c" : "#047857";
+            cell.style.fontWeight = "700";
+          } else {
+            cell.textContent = value;
+          }
+          row.append(cell);
+        }
+        table.append(row);
+      }
+      details.append(table);
+    }
+
+    const borrowLink = document.createElement("a");
+    borrowLink.href = `/borrow?equipmentId=${encodeURIComponent(item.id)}`;
+    borrowLink.textContent = "Borrow this equipment";
+    borrowLink.style.display = "inline-block";
+    borrowLink.style.padding = "8px 12px";
+    borrowLink.style.background = "#047857";
+    borrowLink.style.color = "white";
+    borrowLink.style.borderRadius = "7px";
+    borrowLink.style.fontWeight = "700";
+    details.append(borrowLink);
+    list.style.display = "none";
+    details.style.display = "block";
+    backButton.style.display = "block";
+    summary.style.display = "none";
+    wrapper.dispatchEvent(new CustomEvent("greenshare-popup-resize", { bubbles: true }));
+  }
 
   for (const item of equipment) {
-    const row = document.createElement("li");
-    row.style.padding = "8px 0";
-    row.style.borderTop = "1px solid #e2e8f0";
-    const name = document.createElement("div");
-    name.textContent = `${item.name} — ${formatGBP(item.dailyPricePence)}/day`;
-    row.append(name);
-    const available = availability?.[item.id]?.[date]?.[slot];
-    const stock = document.createElement("p");
-    stock.style.fontSize = "12px";
-    stock.style.margin = "3px 0";
-    if (typeof available === "number" && Number.isSafeInteger(available) && available >= 0) {
-      stock.textContent = available === 0 ? "Unavailable for selected slot" : `${available} unit(s) available`;
-      stock.style.color = available === 0 ? "#b91c1c" : "#047857";
-      stock.style.fontWeight = "600";
-    } else {
-      stock.textContent = availabilityError ? "Availability temporarily unavailable" : "Checking availability...";
-      stock.style.color = "#64748b";
-    }
-    row.append(stock);
-    const link = document.createElement("a");
-    link.href = `/borrow?equipmentId=${encodeURIComponent(item.id)}&date=${encodeURIComponent(date)}&pickupSlot=${encodeURIComponent(slot)}`;
-    link.textContent = "Borrow this equipment";
-    if (typeof available === "number" && available === 0) {
-      link.textContent = "View equipment (unavailable for this slot)";
-      link.style.color = "#64748b";
-    } else {
-      link.style.color = "#047857";
-    }
-    link.style.textDecoration = "underline";
-    link.style.fontWeight = "600";
-    row.append(link);
-    list.append(row);
+    const button = document.createElement("button");
+    button.type = "button";
+    button.style.display = "block";
+    button.style.width = "100%";
+    button.style.textAlign = "left";
+    button.style.border = "1px solid #e2e8f0";
+    button.style.borderRadius = "7px";
+    button.style.padding = "8px";
+    button.style.background = "#f8fafc";
+    button.style.cursor = "pointer";
+    const productName = document.createElement("strong");
+    productName.textContent = item.name;
+    productName.style.display = "block";
+    const price = document.createElement("span");
+    price.textContent = `${formatGBP(item.dailyPricePence)}/day · View availability →`;
+    price.style.color = "#047857";
+    price.style.fontSize = "12px";
+    button.append(productName, price);
+    button.addEventListener("click", () => showDetails(item));
+    // Open details only after explicit click (keyboard and touch also supported).
+    list.append(button);
   }
-  wrapper.append(list);
   return wrapper;
 }
 
@@ -187,14 +310,8 @@ export default function LibraryMap() {
   const markersRef = useRef<Map<string, import("leaflet").Marker>>(new Map());
   const [libraries, setLibraries] = useState<MapLibrary[]>([]);
   const [equipment, setEquipment] = useState<MapEquipment[]>([]);
-  const [selectedDate, setSelectedDate] = useState<string>(BOOKING_DATES[0]);
-  const [selectedSlot, setSelectedSlot] = useState<PickupSlot>("morning");
-  const [slotAvailability, setSlotAvailability] = useState<SlotAvailability | null>(null);
+  const [availability, setAvailability] = useState<MapAvailability | null>(null);
   const [availabilityError, setAvailabilityError] = useState("");
-  const [availabilityUpdatedAt, setAvailabilityUpdatedAt] = useState<string | null>(null);
-  const availabilitySnapshotRef = useRef<{
-    date: string; slot: PickupSlot; data: SlotAvailability | null; error: string;
-  }>({ date: BOOKING_DATES[0], slot: "morning", data: null, error: "" });
   const [selectedId, setSelectedId] = useState<string | null>(null);
   // A distinct Leaflet instance is used for fullscreen mode.
   // The URL hash preserves the open view after a browser refresh.
@@ -216,69 +333,6 @@ export default function LibraryMap() {
     full: import("leaflet").LayerGroup | null;
   }>({ mini: null, full: null });
   const routeRequestRef = useRef(0);
-
-  // Read public, aggregate equipment quantities; never fetch Worker reservations.
-  // A fresh server-side Firestore check remains authoritative on submission.
-  useEffect(() => {
-    let cancelled = false;
-    async function refreshAvailability() {
-      try {
-        const response = await fetch("/api/availability", { cache: "no-store" });
-        if (!response.ok) throw new Error("Availability service is unavailable.");
-        const payload: unknown = await response.json();
-        if (!payload || typeof payload !== "object" || !("availabilitySlots" in payload)) {
-          throw new Error("Invalid inventory response.");
-        }
-        const data = payload as { availabilitySlots: unknown; updatedAt?: unknown };
-        if (!data.availabilitySlots || typeof data.availabilitySlots !== "object" || Array.isArray(data.availabilitySlots)) {
-          throw new Error("Invalid inventory counts.");
-        }
-        const result = data.availabilitySlots as SlotAvailability;
-        for (const byDate of Object.values(result)) {
-          if (!byDate || typeof byDate !== "object" || Array.isArray(byDate)) throw new Error("Invalid inventory date.");
-          for (const counts of Object.values(byDate)) {
-            if (!counts || !Number.isSafeInteger(counts.morning) || counts.morning < 0 ||
-                !Number.isSafeInteger(counts.evening) || counts.evening < 0) {
-              throw new Error("Invalid inventory quantity.");
-            }
-          }
-        }
-        if (!cancelled) {
-          setSlotAvailability(result);
-          setAvailabilityError("");
-          setAvailabilityUpdatedAt(typeof data.updatedAt === "string" ? data.updatedAt : null);
-        }
-      } catch {
-        if (!cancelled) {
-          setSlotAvailability(null); // Never display stale counts as current.
-          setAvailabilityError("Live inventory could not be loaded. Please try again.");
-          setAvailabilityUpdatedAt(null);
-        }
-      }
-    }
-    void refreshAvailability();
-    const interval = window.setInterval(() => void refreshAvailability(), 8000);
-    return () => { cancelled = true; window.clearInterval(interval); };
-  }, []);
-
-  // Refresh popup content without recreating the map or losing GPS routes.
-  useEffect(() => {
-    availabilitySnapshotRef.current = {
-      date: selectedDate, slot: selectedSlot, data: slotAvailability, error: availabilityError,
-    };
-    for (const markerCollection of [markersRef.current, fullMarkersRef.current]) {
-      for (const library of libraries) {
-        const marker = markerCollection.get(library.id);
-        if (marker) {
-          marker.setPopupContent(buildPopup(
-            library,
-            equipment.filter((item) => item.currentLocationId === library.id),
-            selectedDate, selectedSlot, slotAvailability, availabilityError,
-          ));
-        }
-      }
-    }
-  }, [libraries, equipment, selectedDate, selectedSlot, slotAvailability, availabilityError]);
 
   function locateUser() {
     if (!("geolocation" in navigator)) {
@@ -380,8 +434,10 @@ export default function LibraryMap() {
       [fullMapRef.current, fullMarkersRef.current.get(id)],
     ] as const) {
       if (!map || !marker) continue;
-      map.flyTo(marker.getLatLng(), 13, { duration: 0.7 });
+      // Centre BEFORE opening: Leaflet autoPan then fits the entire popup.
+      map.setView(marker.getLatLng(), 13, { animate: false });
       marker.openPopup();
+      marker.getPopup()?.update();
     }
   }, []);
 
@@ -410,13 +466,14 @@ export default function LibraryMap() {
 
     async function loadData() {
       try {
-        const [libraryDocs, equipmentDocs] = await Promise.all([
+        const [libraryDocs, equipmentDocs, availabilityResult] = await Promise.all([
           getDocs(query(collection(db, "libraries"), where("active", "==", true))),
           getDocs(query(
             collection(db, "equipment"),
             where("active", "==", true),
             where("approvalStatus", "==", "approved")
           )),
+          fetch("/api/map-availability", { cache: "no-store" }),
         ]);
         if (cancelled) return;
 
@@ -456,6 +513,15 @@ export default function LibraryMap() {
         });
         setLibraries(nextLibraries);
         setEquipment(nextEquipment);
+        if (!availabilityResult.ok) {
+          setAvailabilityError("Verified slot availability could not be loaded.");
+        } else {
+          try {
+            setAvailability(parseMapAvailability(await availabilityResult.json()));
+          } catch (cause) {
+            setAvailabilityError(cause instanceof Error ? cause.message : "Availability data is invalid.");
+          }
+        }
       } catch (cause) {
         if (!cancelled) {
           setError(cause instanceof Error ? cause.message : "Unable to load collection points.");
@@ -480,7 +546,10 @@ export default function LibraryMap() {
       const L = await import("leaflet");
       if (cancelled || !mapContainerRef.current) return;
 
-      const map = L.map(mapContainerRef.current, { scrollWheelZoom: false });
+      const map = L.map(mapContainerRef.current, { scrollWheelZoom: true });
+      map.getContainer().addEventListener("greenshare-popup-resize", () => {
+        map.eachLayer((layer) => { if (layer instanceof L.Popup) layer.update(); });
+      });
       localMap = map;
       mapRef.current = map;
       L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
@@ -503,10 +572,8 @@ export default function LibraryMap() {
           title: library.name,
         }).addTo(map);
         marker.bindPopup(
-          buildPopup(library, equipment.filter((item) => item.currentLocationId === library.id),
-            availabilitySnapshotRef.current.date, availabilitySnapshotRef.current.slot,
-            availabilitySnapshotRef.current.data, availabilitySnapshotRef.current.error),
-          { maxWidth: 320 }
+          buildPopup(library, equipment.filter((item) => item.currentLocationId === library.id), availability, availabilityError, true),
+          { maxWidth: 320, autoPan: true, autoPanPaddingTopLeft: [12, 12], autoPanPaddingBottomRight: [12, 12] }
         );
         marker.on("click", () => focusLocation(library.id));
         markers.set(library.id, marker);
@@ -533,7 +600,7 @@ export default function LibraryMap() {
       markers.clear();
       routeLayers.mini = null;
     };
-  }, [loading, error, libraries, equipment, focusLocation]);
+  }, [loading, error, libraries, equipment, availability, availabilityError, focusLocation]);
 
   // The fullscreen map has its own DOM container and Leaflet instance.
   // Resizing an existing mini-map into a fixed overlay can leave tiles blank.
@@ -552,6 +619,9 @@ export default function LibraryMap() {
       if (disposed || !container) return;
 
       const map = L.map(container, { scrollWheelZoom: true, zoomControl: true });
+      map.getContainer().addEventListener("greenshare-popup-resize", () => {
+        map.eachLayer((layer) => { if (layer instanceof L.Popup) layer.update(); });
+      });
       fullscreenMap = map;
       fullMapRef.current = map;
       L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
@@ -571,10 +641,8 @@ export default function LibraryMap() {
           icon, title: library.name,
         }).addTo(map);
         marker.bindPopup(
-          buildPopup(library, equipment.filter((item) => item.currentLocationId === library.id),
-            availabilitySnapshotRef.current.date, availabilitySnapshotRef.current.slot,
-            availabilitySnapshotRef.current.data, availabilitySnapshotRef.current.error),
-          { maxWidth: 320 }
+          buildPopup(library, equipment.filter((item) => item.currentLocationId === library.id), availability, availabilityError, false),
+          { maxWidth: 320, autoPan: true, autoPanPaddingTopLeft: [16, 16], autoPanPaddingBottomRight: [16, 16] }
         );
         marker.on("click", () => focusLocation(library.id));
         fullscreenMarkers.set(library.id, marker);
@@ -615,7 +683,7 @@ export default function LibraryMap() {
     // Opening/closing creates or removes a dedicated Leaflet instance.
     // Subsequent selection changes are managed by focusLocation().
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [expanded, loading, error, libraries, equipment, focusLocation]);
+  }, [expanded, loading, error, libraries, equipment, availability, availabilityError, focusLocation]);
 
   // Refresh the visible route without rebuilding collection point markers.
   useEffect(() => {
@@ -667,30 +735,6 @@ export default function LibraryMap() {
         </span>
       </div>
       {error && <p role="alert" className="mb-4 rounded-lg bg-red-50 p-3 text-sm text-red-800">{error}</p>}
-
-      <div className="mb-5 rounded-2xl border border-emerald-200 bg-white p-4 shadow-sm" aria-label="Equipment availability selection">
-        <h3 className="font-bold text-slate-900">Equipment availability</h3>
-        <p className="mt-1 text-sm text-slate-600">Choose a date and pickup time to see remaining units in each map popup.</p>
-        <div className="mt-3 flex flex-wrap items-end gap-3">
-          <label className="text-sm font-semibold text-slate-800">Date
-            <select value={selectedDate} onChange={(event) => setSelectedDate(event.target.value)}
-              className="mt-1 block rounded-lg border border-slate-300 bg-white px-3 py-2">
-              <option value="2027-02-01">1 February 2027</option>
-              <option value="2027-02-02">2 February 2027</option>
-              <option value="2027-02-03">3 February 2027</option>
-            </select>
-          </label>
-          <label className="text-sm font-semibold text-slate-800">Pickup time
-            <select value={selectedSlot} onChange={(event) => setSelectedSlot(event.target.value as PickupSlot)}
-              className="mt-1 block rounded-lg border border-slate-300 bg-white px-3 py-2">
-              <option value="morning">Morning · 09:00</option>
-              <option value="evening">Afternoon · 17:00</option>
-            </select>
-          </label>
-        </div>
-        {availabilityError && <p role="status" className="mt-2 text-sm text-amber-700">{availabilityError}</p>}
-        {!availabilityError && <p className="mt-2 text-xs text-slate-500">Quantities refresh about every 8 seconds. Booking confirmation always checks Firestore again.{availabilityUpdatedAt ? ` Last updated ${new Date(availabilityUpdatedAt).toLocaleTimeString("en-GB")}.` : ""}</p>}
-      </div>
 
       <div className="mb-5 rounded-2xl border border-emerald-200 bg-white p-4 shadow-sm" aria-label="Route planner">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -796,17 +840,7 @@ export default function LibraryMap() {
               <p className="font-semibold text-slate-900">GreenShare full map</p>
               <p className="text-xs text-slate-500">{selectedId ? "Selected location" : "Showing all locations"}</p>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <label htmlFor="greenshare-full-date" className="sr-only">Availability date</label>
-              <select id="greenshare-full-date" value={selectedDate} onChange={(event) => setSelectedDate(event.target.value)}
-                className="rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs">
-                <option value="2027-02-01">1 Feb</option><option value="2027-02-02">2 Feb</option><option value="2027-02-03">3 Feb</option>
-              </select>
-              <label htmlFor="greenshare-full-slot" className="sr-only">Pickup time</label>
-              <select id="greenshare-full-slot" value={selectedSlot} onChange={(event) => setSelectedSlot(event.target.value as PickupSlot)}
-                className="rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs">
-                <option value="morning">Morning 09:00</option><option value="evening">Afternoon 17:00</option>
-              </select>
+            <div className="flex flex-wrap gap-2">
               <button type="button" onClick={showAll}
                 className="rounded-lg border border-emerald-700 px-3 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-50">
                 Show all
