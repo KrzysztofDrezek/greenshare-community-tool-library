@@ -1,132 +1,688 @@
-GreenShare Community Tool Library
-QHO640 — Contemporary Web Applications | Individual coursework application
 
-GreenShare is a responsive community equipment-sharing application built with Next.js (App Router), React, TypeScript, Tailwind CSS 4 and Firebase. Visitors can browse equipment at collection points; authenticated Workers can reserve and manage borrowing; Administrators manage the equipment catalogue, collection points, reservations and inventory transfers.
-Assessment/demo scope: Collection point names, product brands and inventory are fictional. Prices are informational; no payments are processed. Borrowing dates in the assessment are restricted to 1–3 February 2027.
+# GreenShare Community Tool Library
 
-Technology
-- Next.js 16 App Router and React, with TypeScript
-- Tailwind CSS 4
-- Firebase Authentication, Cloud Firestore and Firebase Admin SDK
-- Leaflet directly (without React-Leaflet or Google Maps)
-- OpenRouteService for optional walking/driving directions
-- Git and GitHub for version control
-What the application does
-Feature	Worker / visitor	Administrator
-Public equipment catalogue	Search by equipment type, detailed category, collection point and assessment date	Browse available catalogue
-Borrowing	Reserve a quantity with a date and pickup slot (Morning 09:00 / Afternoon 17:00)	View and manage all reservations
-Reservations	View history and details; edit/cancel eligible own reservations	Edit/cancel eligible reservations across Workers
-Equipment	Submit community-owned items for inspection and valuation	Inspect, approve, price, create, edit and archive inventory
-Stock management	See availability for permitted dates and slots	Transfer all or part of GreenShare-owned stock between locations, respecting reservations
-Collection points	Explore locations and borrowing options	Create, edit, locate on a map and archive eligible points
-Map	Explore equipment by location and slot availability; optional GPS and directions	Locate collection points by address/postcode or a draggable Leaflet marker
+**QH0640 — Contemporary Web Applications**  
+**Individual University Coursework Project**  
+**Southampton Solent University**
 
+GreenShare is a responsive web application that allows users to discover, reserve and borrow equipment from community collection points.
 
-The booking and stock operations use Firestore transactions and server-side authorisation. A collection point with active inventory cannot be archived; historical or retired equipment records do not by themselves block archival. Unfulfilled reservations must also be respected.
-Prerequisites
-- Node.js 24 (development environment verified with Node.js v24.23.0); npm included
-- A tool to extract .zip archives (Windows built-in extraction is sufficient)
-- Access to the configured Firebase project greenshare-community-library and its enabled Authentication/Firestore services
-- A Firebase client configuration for that project
-- Server-side Firebase Admin credentials provided securely by the project owner for an authorised test environment
-- An OpenRouteService API key to test optional route planning
-The application has been validated locally using npx tsc --noEmit, npm run lint and npm run build.
-Installation from the submitted ZIP (assessor instructions)
-1. Install Node.js 24 LTS or a compatible Node.js 24 release from https://nodejs.org/. npm is included with Node.js; it does not need to be installed separately.
-2. Extract the submitted GreenShare ZIP into a local folder, for example C:\GreenShare.
-3. Open PowerShell (or the VS Code terminal) in the extracted project folder — the folder containing package.json.
-4. Verify that Node.js and npm are installed:
+The application was developed using Next.js, React, TypeScript, Tailwind CSS and Firebase. It supports two main user roles: **Worker** and **Administrator**.
+
+Workers can search equipment, check availability, create reservations and manage their borrowing history. Administrators can manage collection points, equipment inventory, reservations and community equipment approvals.
+
+The project implements the assessment requirements A–I, including an interactive Leaflet map and transactional inventory management.
+
+**Assessment scope:** GreenShare uses fictional collection points, equipment brands and demonstration inventory. Rental prices are informational. No real payments are processed.
+
+Borrowing reservations are restricted to **1, 2 and 3 February 2027**, as specified in the coursework brief.
+
+---
+
+## 1. Technology Stack
+
+| Technology | Purpose |
+|---|---|
+| Next.js 16 App Router | Application framework and server-side functionality |
+| React 19 | Interactive user interfaces |
+| TypeScript | Type safety and application structure |
+| Tailwind CSS 4 | Responsive styling |
+| Firebase Authentication | User authentication |
+| Cloud Firestore | Equipment, reservations and application data |
+| Firebase Admin SDK | Protected server-side database operations |
+| Leaflet | Interactive collection-point maps |
+| OpenRouteService | Optional walking and driving directions |
+| Git and GitHub | Version control and development history |
+
+The application uses React Client Components for interactive functionality and Next.js Server Actions for protected operations.
+
+Firestore transactions protect reservation availability and inventory modifications.
+
+---
+
+## 2. Application Features
+
+### 2.1 Public Equipment Catalogue
+
+Visitors can browse the equipment catalogue without logging in.
+
+Available features include:
+
+- Search by equipment name, brand or model.
+- Filter by Tool or Sustainability Equipment.
+- Filter by detailed equipment category.
+- Filter by collection point and location.
+- Select an assessment date and pickup slot.
+- View available quantities and daily borrowing prices.
+- Open equipment details and begin a reservation.
+
+Only active and approved equipment is publicly available for borrowing.
+
+### 2.2 Worker Features
+
+Authenticated Workers can:
+
+- Create borrowing reservations.
+- Select equipment, date, duration and quantity.
+- Choose Morning (09:00) or Afternoon (17:00) pickup.
+- View their own reservation history.
+- Edit eligible reservations.
+- Cancel eligible reservations.
+- Receive notifications about administrative booking changes.
+- Submit community-owned equipment for approval.
+- Review inspection results and proposed borrowing prices.
+- Accept or decline equipment valuations.
+
+Worker accounts cannot access other Workers' private reservations or administrative operations.
+
+### 2.3 Administrator Features
+
+Administrators have a dedicated dashboard with direct access to:
+
+- All Reservations.
+- Equipment & Inventory.
+- Collection Points.
+- Equipment Approvals.
+
+Administrative functionality includes:
+
+- Viewing reservations across all Workers.
+- Editing and cancelling eligible reservations.
+- Creating and editing equipment.
+- Managing inventory quantities and prices.
+- Creating and editing collection points.
+- Archiving equipment and collection points.
+- Transferring equipment between locations.
+- Reviewing community equipment submissions.
+- Recording equipment inspection results.
+- Approving or rejecting equipment listings.
+
+Administrative operations are protected by server-side authentication and authorisation checks.
+
+### 2.4 Inventory Transfers
+
+GreenShare supports partial and complete transfers of company-owned equipment between collection points.
+
+For example, if a location holds four drills and one is committed to a reservation, the Administrator may transfer up to three units.
+
+Transfer validation considers the maximum simultaneous reservation commitment.
+
+Compatible equipment at the destination is merged into the existing inventory record. Otherwise, a separate record is created.
+
+Transfer history is stored in Firestore.
+
+Community-owned equipment is excluded from ordinary company-stock transfers.
+
+### 2.5 Collection Point Management
+
+Administrators can create and edit collection points using:
+
+- Collection point name.
+- Address and city.
+- UK postcode.
+- Interactive Leaflet location picker.
+- Address or postcode search.
+- Draggable map marker.
+- Manually adjustable latitude and longitude.
+
+Collection-point coordinates are stored using Firestore GeoPoint values.
+
+A collection point with active equipment or outstanding reservation obligations cannot be archived.
+
+Historical, transferred or withdrawn equipment records do not independently prevent archival.
+
+### 2.6 Interactive Leaflet Map
+
+GreenShare uses Leaflet directly with React, without React-Leaflet or Google Maps.
+
+The map provides:
+
+- Collection-point markers.
+- Compact and expanded map views.
+- Equipment listings for each location.
+- Click-based equipment selection.
+- Morning/Afternoon availability for 1–3 February 2027.
+- Direct Borrow actions.
+- Automatic popup positioning.
+- Scrollable equipment lists.
+- Mouse-wheel zoom.
+- Optional browser geolocation.
+- Walking and driving route planning.
+
+The optional routing feature uses OpenRouteService through a server-side API route.
+
+Location permission is requested only when the user explicitly chooses to use their location.
+
+---
+
+## 3. Reservation and Availability Rules
+
+GreenShare uses slot-based inventory calculations.
+
+| Event | Time |
+|---|---|
+| Morning pickup | 09:00 |
+| Afternoon pickup | 17:00 |
+| Equipment return deadline | 15:00 on the day after the final paid rental day |
+| Afternoon stock reavailability | From 17:00, subject to inventory validation |
+
+Availability is calculated across the complete reservation period, including occupied return-day slots.
+
+For example, equipment borrowed on 1 February cannot be reserved for collection on 2 February Morning if the first booking permits its return at 15:00.
+
+The same equipment may become available for an Afternoon pickup at 17:00.
+
+Reservation creation, editing and cancellation use Firestore transactions to prevent inconsistent stock allocations.
+
+Client-side availability displays are informational. The server performs authoritative validation before accepting changes.
+
+---
+
+## 4. System Requirements
+
+To run GreenShare locally, the following are required:
+
+- Windows, macOS or Linux.
+- Node.js 24 or a compatible supported version.
+- npm (included with Node.js).
+- An internet connection.
+- A modern web browser.
+- Access to the configured Firebase demonstration environment.
+
+The project was developed and tested using:
+
+- Node.js v24.23.0.
+- Next.js 16.4.6.
+- Visual Studio Code.
+- Windows PowerShell.
+
+Git is **not required** to run the application from the submitted ZIP.
+
+---
+
+## 5. Installation from the Submitted ZIP
+
+The application can be installed locally from the supplied source archive.
+
+### Step 1 — Install Node.js
+
+Download and install Node.js from:
+
+https://nodejs.org/
+
+npm is installed automatically with Node.js.
+
+Open a terminal and verify the installation:
+
+```powershell
 node --version
 npm --version
-5. Install project dependencies:
+```
+
+Both commands should display their installed version numbers.
+
+### Step 2 — Extract the ZIP
+
+Extract the submitted GreenShare archive into a local directory.
+
+For example:
+
+```text
+C:\GreenShare
+```
+
+Open the extracted folder in Visual Studio Code or another terminal.
+
+The terminal must be opened in the project root containing:
+
+```text
+package.json
+package-lock.json
+src/
+```
+
+### Step 3 — Install Dependencies
+
+Run:
+
+```powershell
 npm install
-This reads package.json and installs the dependencies into a new node_modules folder. The ZIP deliberately does not contain node_modules or .next; npm creates the former during installation and Next.js creates the latter when building/running the application. An internet connection is required to download dependencies.
+```
 
-Important: npm install installs the project's packages, not Node.js/npm itself. Install Node.js first. If PowerShell does not recognise node or npm, reopen the terminal after installing Node.js.
+This installs the project's dependencies, including Next.js, React, Firebase and Leaflet.
 
-Then complete the Firebase configuration below before starting the application.
-Firebase configuration (required)
-Create .env.local in the project root. The public Firebase web app settings must refer to the same Firebase project as the Admin credentials. The following are the conventional Firebase client variables; confirm their exact names in the project's Firebase client initialisation before use:
-NEXT_PUBLIC_FIREBASE_API_KEY=<firebase-web-api-key>
-NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN=<firebase-auth-domain>
-NEXT_PUBLIC_FIREBASE_PROJECT_ID=greenshare-community-library
-NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET=<firebase-storage-bucket-if-used>
-NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID=<firebase-messaging-sender-id>
-NEXT_PUBLIC_FIREBASE_APP_ID=<firebase-web-app-id>
-OPENROUTESERVICE_API_KEY=<openrouteservice-api-key-for-optional-routing>
-Required server credential: the Firebase Admin module expects a valid, matching service-account JSON file at:
-<project-root>/firebase-service-account.json
-The service account's project_id must match NEXT_PUBLIC_FIREBASE_PROJECT_ID. Place it there only in the authorised local test environment. Never commit it, paste its contents into a report, upload it to a public repository, or include a live service-account key in a distributable ZIP. The project owner must provide authorised assessor access by a secure route.
+An internet connection is required during installation.
 
-OPENROUTESERVICE_API_KEY is server-only; do not prefix it with NEXT_PUBLIC_. Directions are optional, while Firebase connectivity is essential for authentication and data-backed functionality.
+The submitted archive does not include `node_modules` or `.next`.
 
-Check that local secrets are excluded by .gitignore:
-git check-ignore .env.local firebase-service-account.json
-If either path is not ignored, do not commit or push until .gitignore is corrected.
-Demo accounts and access
-The demonstration environment has one Administrator account and two Worker accounts. Authentication uses Firebase Authentication; roles are stored in the matching Firestore users/{uid} profiles.
-Account	Username / email	Password	Role
-Administrator	Provide securely to assessor	Provide securely to assessor	admin
-Worker 1	Provide securely to assessor	Provide securely to assessor	worker
-Worker 2	Provide securely to assessor	Provide securely to assessor	worker
+These directories are generated during installation and application execution.
 
+### Step 4 — Configure Firebase
 
-Before submission: Replace these access instructions with an approved way for the assessor to obtain valid demo credentials. Do not publish passwords in a public GitHub README. Existing demo accounts and Firestore records are needed to exercise the full workflow; an empty Firebase project will not contain the example catalogue or users.
-Start the application locally
-In the extracted project folder, after installing dependencies and configuring Firebase:
+Complete the Firebase configuration described in Section 6.
+
+The Firebase client configuration and Firebase Admin credentials must refer to the same project.
+
+### Step 5 — Start the Application
+
+Run:
+
+```powershell
 npm run dev
-Open http://localhost:3000 in a browser. Leave the terminal running while using GreenShare; press Ctrl+C to stop the server.
+```
 
-The minimum assessor workflow is: extract ZIP → install Node.js (if necessary) → npm install → configure Firebase → npm run dev → open localhost:3000.
+Open:
 
-To perform an optional production build check:
+http://localhost:3000
+
+The GreenShare homepage should appear.
+
+Sign in using the supplied demonstration account credentials.
+
+To stop the server, press `Ctrl+C` in the terminal.
+
+### Optional Production Build
+
+The following commands can be used to verify and start a production build:
+
+```powershell
 npx tsc --noEmit
 npm run lint
 npm run build
 npm run start
-Stop the development server before npm run start if port 3000 is already occupied. npm run start serves the production build generated by npm run build.
-Suggested assessor walkthrough
-1. Anonymous browsing: open the homepage, filter by Tool or Sustainability Equipment, a collection point and a date; inspect the available stock.
-2. Leaflet: select a collection point marker, click a product, review Morning/Afternoon availability for 1–3 February 2027 and follow its Borrow link. Expand the map if desired.
-3. Worker: sign in as Worker 1; inspect My Reservations, create an eligible test booking, then check its history or edit/cancel options. Avoid changing records required for other test cases.
-4. Administrator: sign in as Administrator and open the Dashboard; inspect All Reservations, Equipment & Inventory, Collection Points and Equipment Approvals.
-5. Inventory management: inspect the Transfer Stock interface; it limits transferable stock to protect existing reservations. Do not run a live transfer unless the test dataset is intended to be modified.
-6. Location administration: the Add/Edit Collection Point form supports address/postcode lookup, a clickable/draggable Leaflet pin and manually editable coordinates.
-7. Optional navigation: explicitly allow browser location access and request walking or driving directions to a collection point; this depends on the external routing service.
-Testing and validation
-Core checks:
-npx tsc --noEmit
-npm run lint
-npm run build
-The development log (docs/AE2_Development_Log.md) records functional tests and the observed Firestore integration results, including:
-- Slot-based availability calculation and competing reservations (CON-002A / CON-002B)
-- Administrator inventory transfers (partial, full and reservation-protected)
-- Collection-point archival and transfer integration test (H-004), including fixture cleanup
-- Manual verification of stock merging after a return transfer
-- Worker/Admin interface and Leaflet interactions
-Caution: Integration tests with an explicit --apply mode write to Firestore. Do not execute them against shared assessment data without reviewing their fixtures, authentication, permissions and cleanup behaviour. Some require working demo credentials and the local Admin SDK key.
-Project structure
-src/
-  actions/             # Protected server actions, reservations and inventory
-  app/                 # Next.js App Router pages and API routes
-    admin/             # Administrator screens
-    api/availability/  # Availability query
-    api/map-availability/ # Read-only map availability
-    api/route/         # Routing API integration
-  components/          # UI components including LibraryMap
-  lib/                 # Firebase, auth and stock availability utilities
-tests/                 # Automated tests and Firestore integration scenarios
-docs/
-  AE2_Development_Log.md
-Security and data notes
-- Access to administrative functions is enforced by server-side authorisation, not merely hidden UI links.
-- Workers can manage their own reservations; Administrators can manage wider library records.
-- Firestore transactions protect stock allocations in the tested concurrent reservation scenarios.
-- No credit card processing or real payments are implemented.
-- Coordinates and fictional addresses are demonstration data, not verified physical pickup facilities.
-- External geocoding, map tiles and routing providers may be subject to internet access, terms of use and rate limits.
-Version control
-Public source repository: https://github.com/KrzysztofDrezek/greenshare-community-tool-library
+```
 
-The development log documents implementation milestones, defects, fixes and test evidence. The technical AE2 report is submitted separately from the application source archive.
-Maintainer note: Before submission, test an extracted ZIP in a separate folder, supply authorised local Firebase configuration and credentials, run npm install and npm run dev, then perform the assessor walkthrough. Do not package node_modules, .next, local backups or private service-account keys. Keep the existing GitHub repository as version-control evidence, not as an installation prerequisite.
+Stop the development server before running `npm run start` if port 3000 is already occupied.
+
+---
+
+## 6. Firebase Configuration
+
+GreenShare uses the Firebase project:
+
+`greenshare-community-library`
+
+The demonstration environment includes existing equipment, collection points, user profiles and reservations.
+
+A fresh installation connects to the configured Firestore database. It does not automatically create an empty database.
+
+### 6.1 Firebase Client Configuration
+
+The application reads its Firebase web configuration from `.env.local`, located in the project root.
+
+The required variable names are:
+
+```env
+NEXT_PUBLIC_FIREBASE_API_KEY=<firebase-web-api-key>
+NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN=<firebase-auth-domain>
+NEXT_PUBLIC_FIREBASE_PROJECT_ID=greenshare-community-library
+NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET=<firebase-storage-bucket>
+NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID=<firebase-messaging-sender-id>
+NEXT_PUBLIC_FIREBASE_APP_ID=<firebase-web-app-id>
+```
+
+Replace placeholder values with the authorised Firebase configuration supplied for the assessment.
+
+These variable names correspond to `src/lib/firebase.ts`.
+
+### 6.2 Firebase Admin SDK
+
+Protected server operations use the Firebase Admin SDK.
+
+The application expects a service-account JSON file at:
+
+```text
+<project-root>/firebase-service-account.json
+```
+
+The Admin SDK initialisation is implemented in:
+
+```text
+src/lib/firebase-admin.ts
+```
+
+The service account must belong to the same Firebase project identified by `NEXT_PUBLIC_FIREBASE_PROJECT_ID`.
+
+This credential provides privileged database access and must be handled securely.
+
+It must not be published in the public GitHub repository.
+
+For assessment, valid server credentials must be supplied through an authorised and appropriately protected method.
+
+### 6.3 Optional Routing Configuration
+
+Walking and driving directions use OpenRouteService.
+
+If routing is required, configure:
+
+```env
+OPENROUTESERVICE_API_KEY=<openrouteservice-api-key>
+```
+
+This variable is server-side only and must not use the `NEXT_PUBLIC_` prefix.
+
+If the routing API is unavailable, the main equipment and reservation functions can still operate.
+
+### 6.4 Important Configuration Notes
+
+- Firebase Authentication must be enabled.
+- Cloud Firestore must be accessible.
+- Demonstration account profiles must exist in Firestore.
+- Firebase client and Admin credentials must refer to the same project.
+- The application requires internet access for Firebase and external mapping services.
+- Do not publish Firebase Admin private keys or routing secrets.
+
+---
+
+## 7. Demonstration Accounts
+
+GreenShare uses three demonstration accounts.
+
+| Account | Role | Purpose |
+|---|---|---|
+| Administrator | admin | Administrative and inventory testing |
+| Worker 1 | worker | Reservation and account testing |
+| Worker 2 | worker | Independent Worker and availability testing |
+
+Authentication is managed by Firebase Authentication.
+
+Application roles are stored in the corresponding Firestore user profiles.
+
+### Login Credentials
+
+Valid account credentials are provided privately with the authorised assessment materials.
+
+The public GitHub repository does not contain demonstration passwords.
+
+To sign in:
+
+1. Open http://localhost:3000.
+2. Select Login.
+3. Enter the supplied username/email and password.
+4. Select Sign In.
+
+The application also includes demonstration account selection controls in the login interface.
+
+Administrator privileges cannot be assigned through public registration.
+
+---
+
+## 8. Suggested Assessment Walkthrough
+
+The following sequence demonstrates the main requirements.
+
+### 8.1 Public Visitor
+
+1. Open the homepage without logging in.
+2. Search for equipment.
+3. Filter by Tool or Sustainability Equipment.
+4. Select a collection point.
+5. Choose a permitted date and pickup slot.
+6. Inspect equipment availability.
+7. Open the collection-point map.
+
+### 8.2 Worker
+
+1. Sign in as Worker 1.
+2. Select an available equipment item.
+3. Open the borrowing form.
+4. Choose the reservation date, duration, slot and quantity.
+5. Accept the borrowing terms.
+6. Confirm an eligible reservation.
+7. Open My Reservations.
+8. Review the reservation details.
+9. Edit or cancel an eligible reservation.
+
+The application enforces stock and reservation validation before confirming changes.
+
+### 8.3 Administrator
+
+1. Sign in using the Administrator account.
+2. Open the Administrator Dashboard.
+3. Select All Reservations.
+4. Review reservations belonging to different Workers.
+5. Open Equipment & Inventory.
+6. Inspect equipment quantities and transfer restrictions.
+7. Open Collection Points.
+8. Review the interactive location picker.
+9. Open Equipment Approvals.
+10. Inspect the community equipment approval workflow.
+
+Administrative stock transfers and archival operations modify the connected demonstration database.
+
+Only perform live changes when appropriate for the assessment.
+
+### 8.4 Leaflet Map
+
+1. Open the collection-point map.
+2. Select a location marker.
+3. Review the equipment list.
+4. Click a product.
+5. Inspect Morning/Afternoon availability.
+6. Use the Borrow link.
+7. Optionally expand the map.
+8. Optionally enable location access and route planning.
+
+---
+
+## 9. Testing and Validation
+
+GreenShare was validated using static checks, automated tests, Firestore integration tests and manual role-based testing.
+
+### 9.1 TypeScript
+
+```powershell
+npx tsc --noEmit
+```
+
+### 9.2 ESLint
+
+```powershell
+npm run lint
+```
+
+### 9.3 Production Build
+
+```powershell
+npm run build
+```
+
+The recorded final validation completed successfully using Next.js 16.4.6.
+
+### 9.4 Automated Slot Availability Tests
+
+```powershell
+node --test .\tests\availability-slots.test.mjs
+```
+
+Recorded result:
+
+- Tests: 5.
+- Passed: 5.
+- Failed: 0.
+
+The tests cover slot occupancy, return-day availability, Morning/Afternoon conflicts and permitted assessment dates.
+
+### 9.5 Collection Point Integration Preflight
+
+```powershell
+node .\tests\test-h004-collection-points.cjs
+```
+
+This performs a read-only preflight check.
+
+Recorded result:
+
+`PREFLIGHT PASS: NO WRITES.`
+
+### 9.6 Firestore Integration Testing
+
+Additional integration tests were used to verify:
+
+- Concurrent booking attempts for the last available unit.
+- Morning/Afternoon reservation conflicts.
+- Partial inventory transfers.
+- Complete inventory transfers.
+- Protection of reserved equipment.
+- Collection-point archival rules.
+- Historical record preservation.
+- Test fixture cleanup.
+
+The CON-002 booking tests and H-004 inventory tests passed in their recorded executions.
+
+**Warning:** Integration tests with write or confirmation flags modify Firestore and should not be run against a shared assessment environment without permission.
+
+### 9.7 Manual Verification
+
+Manual checks included:
+
+- Worker and Administrator authentication.
+- Role-specific navigation.
+- Equipment searching and filtering.
+- Reservation creation, editing and cancellation.
+- Administrator inventory management.
+- Stock merging following transfers.
+- Collection-point administration.
+- Leaflet maps and availability popups.
+- Clean local installation using `npm install`.
+
+A successful test does not establish that every possible failure or concurrency scenario has been tested.
+
+Further details are recorded in:
+
+`docs/AE2_Development_Log.md`
+
+---
+
+## 10. Project Structure
+
+```text
+greenshare/
+|
+|-- docs/
+|   |-- AE2_Development_Log.md
+|
+|-- src/
+|   |-- actions/
+|   |   |-- reservations.ts
+|   |   |-- cancel-reservation.ts
+|   |   |-- transfer-stock.ts
+|   |   |-- other protected Server Actions
+|   |
+|   |-- app/
+|   |   |-- admin/
+|   |   |-- api/
+|   |   |   |-- availability/
+|   |   |   |-- map-availability/
+|   |   |   |-- route/
+|   |   |-- borrow/
+|   |   |-- login/
+|   |   |-- my-account/
+|   |   |-- my-equipment/
+|   |   |-- my-reservations/
+|   |   |-- register/
+|   |
+|   |-- components/
+|   |   |-- AuthNavigation.tsx
+|   |   |-- LibraryMap.tsx
+|   |   |-- other UI components
+|   |
+|   |-- lib/
+|       |-- firebase.ts
+|       |-- firebase-admin.ts
+|       |-- availability-slots.ts
+|       |-- slot-inventory-server.ts
+|
+|-- tests/
+|   |-- availability-slots.test.mjs
+|   |-- concurrent-reservations-slots.cjs
+|   |-- test-h004-collection-points.cjs
+|
+|-- package.json
+|-- package-lock.json
+|-- next.config.ts
+|-- README.md
+```
+
+Some configuration files and credentials are intentionally excluded from public version control.
+
+---
+
+## 11. Security and Data Handling
+
+GreenShare uses role-based access control and server-side validation.
+
+Important security decisions include:
+
+- Firebase Authentication manages user identity.
+- Firestore profiles identify Worker and Administrator roles.
+- Protected Server Actions verify permissions.
+- Workers can access only their own private reservations.
+- Inventory changes use Firestore transactions.
+- Public catalogue queries expose approved equipment.
+- Firebase Admin credentials remain server-side.
+- Optional browser location access requires user permission.
+
+The demonstration environment uses fictional equipment and location data.
+
+No real payment-card information is collected or processed.
+
+External map, geocoding and routing services may have availability or request limits.
+
+---
+
+## 12. Known Limitations
+
+GreenShare is an academic demonstration application rather than a production equipment-rental service.
+
+The following limitations apply:
+
+- Collection point details and equipment brands are fictional.
+- Physical collection and returns are not verified through real-world hardware.
+- The borrowing calendar is restricted to the assessment dates.
+- Routing and geocoding depend on external services.
+- A comprehensive accessibility audit has not been completed.
+- Automated concurrency tests cover specific scenarios rather than every possible race condition.
+- The application does not process real payments.
+
+These limitations are discussed in the AE2 technical report.
+
+---
+
+## 13. Version Control and Documentation
+
+Public GitHub repository:
+
+https://github.com/KrzysztofDrezek/greenshare-community-tool-library
+
+The repository contains incremental implementation commits covering authentication, reservations, inventory management, maps, testing and documentation.
+
+The development history and verification evidence are recorded in:
+
+`docs/AE2_Development_Log.md`
+
+The AE1 Analysis & Design Report and AE2 Technical Report are separate assessment documents.
+
+The AE2 Technical Report must be submitted separately from the source-code ZIP, in accordance with the assessment brief.
+
+---
+
+## 14. Assessment Submission Notes
+
+The source archive should contain the application code, required project configuration instructions and this README.
+
+The submitted ZIP should not contain:
+
+- `node_modules`
+- `.next`
+- Local database backups
+- Temporary test output
+- Publicly exposed private keys
+
+The assessor must receive valid demonstration login details and authorised access to the configured Firebase environment.
+
+The application was successfully installed and run from a separate clean project copy.
+
+**Project:** GreenShare Community Tool Library  
+**Module:** QH0640 — Contemporary Web Applications  
+**Assessment:** AE2 — Implementation and Technical Report
